@@ -3833,6 +3833,464 @@
 
             checkAuthSession();
         });
-    </script>
+    </script><!-- =========================================================================
+     IC DALAT ADD-ON: XUẤT FILE EXCEL (.XLSX) & MÃ VIETQR ĐỘNG CÔNG TY
+     Hướng dẫn: Copy toàn bộ đoạn này dán ngay phía trên thẻ </body> ở cuối file index.html
+     ========================================================================= -->
+
+<!-- Thư viện SheetJS xuất file Excel (.xlsx) chuẩn tiếng Việt -->
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+
+<script>
+(function initIcDalatExcelAndVietQR() {
+    // ==========================================
+    // 1. CẤU HÌNH TÀI KHOẢN NGÂN HÀNG CÔNG TY
+    // ==========================================
+    const COMPANY_BANK = {
+        bankId: 'ICB', // Mã ngân hàng VietinBank (eFAST / NAPAS 247)
+        bankName: 'VietinBank',
+        branchName: 'CN Lâm Đồng - PGD Phan Đình Phùng',
+        accountNo: '114002975689',
+        accountName: 'CTY TNHH IC DUONG VAO TUONG LAI CUA BAN',
+        template: 'compact' // Giao diện chuẩn VietQR + Napas 247 + Logo VietinBank
+    };
+
+    // Chuyển tiếng Việt có dấu -> không dấu để nội dung chuyển khoản VietQR luôn chuẩn trên mọi app ngân hàng
+    function toUnsignedVN(str) {
+        return String(str || '')
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/đ/g, 'd')
+            .replace(/Đ/g, 'D')
+            .replace(/[^a-zA-Z0-9\s\-]/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+    }
+
+    // Tạo đường dẫn ảnh mã VietQR tự động điền sẵn số tiền & nội dung chuyển khoản
+    function buildVietQRInfo(inv) {
+        const st = appData.students.find(s => s.id === inv.studentId);
+        const invCode = inv.code || String(inv.id || '').slice(0, 8).toUpperCase();
+        const stName = st ? toUnsignedVN(st.name).toUpperCase() : 'HOC VIEN';
+        const amount = Math.max(0, Math.round(Number(inv.amount) || 0));
+        const addInfo = `HP ${invCode} ${stName}`.slice(0, 50);
+
+        const qrUrl = `https://img.vietqr.io/image/${COMPANY_BANK.bankId}-${COMPANY_BANK.accountNo}-${COMPANY_BANK.template}.png`
+            + `?amount=${amount}`
+            + `&addInfo=${encodeURIComponent(addInfo)}`
+            + `&accountName=${encodeURIComponent(COMPANY_BANK.accountName)}`;
+
+        return { qrUrl, addInfo, amount, invCode };
+    }
+
+    // ==========================================
+    // 2. MÃ VIETQR TRÊN PHIẾU THU (#modal-receipt)
+    // ==========================================
+    function ensureReceiptQRContainer() {
+        const receiptEl = document.getElementById('printable-receipt');
+        if (!receiptEl || document.getElementById('rec-vietqr-box')) return;
+
+        // Chèn khung VietQR ngay phía trên phần chữ ký 3 cột
+        const sigGrid = receiptEl.querySelector('.grid.grid-cols-3');
+        const qrBox = document.createElement('div');
+        qrBox.id = 'rec-vietqr-box';
+        qrBox.className = 'my-4 p-4 rounded-2xl border border-sky-200 bg-sky-50/40 text-center';
+        qrBox.style.breakInside = 'avoid';
+        qrBox.innerHTML = `
+            <p class="text-xs font-bold text-sky-800 uppercase tracking-wide flex items-center justify-center gap-1.5 mb-2">
+                <i class="fa-solid fa-qrcode"></i> Quét mã VietQR để chuyển khoản học phí
+            </p>
+            <div class="inline-block bg-white p-2 rounded-xl border border-slate-200 shadow-xs">
+                <img id="rec-vietqr-img" src="" alt="Mã VietQR IC Dalat" class="w-44 h-44 object-contain mx-auto" />
+            </div>
+            <div class="mt-2.5 text-xs text-slate-700 space-y-0.5">
+                <p class="font-bold text-slate-900">${escapeHTML(COMPANY_BANK.accountName)}</p>
+                <p class="text-[11px] text-slate-500">${escapeHTML(COMPANY_BANK.bankName)} • ${escapeHTML(COMPANY_BANK.branchName)}</p>
+                <p class="font-mono font-bold text-sky-700 text-sm tracking-wider">STK: ${escapeHTML(COMPANY_BANK.accountNo)}</p>
+                <p class="text-[11px] text-slate-600">Nội dung CK: <strong id="rec-vietqr-memo" class="font-mono text-slate-900"></strong></p>
+            </div>
+        `;
+        if (sigGrid) receiptEl.insertBefore(qrBox, sigGrid);
+        else receiptEl.appendChild(qrBox);
+
+        // Thêm nút bật/tắt hiển thị QR khi in ở thanh chân modal (không in ra giấy)
+        const footer = document.querySelector('#modal-receipt .no-print');
+        if (footer && !document.getElementById('rec-toggle-qr-wrap')) {
+            footer.classList.remove('justify-end');
+            footer.classList.add('justify-between', 'items-center', 'flex-wrap');
+            const toggleWrap = document.createElement('label');
+            toggleWrap.id = 'rec-toggle-qr-wrap';
+            toggleWrap.className = 'inline-flex items-center gap-2 text-xs font-medium text-slate-600 cursor-pointer select-none';
+            toggleWrap.innerHTML = `
+                <input type="checkbox" id="rec-toggle-qr" checked class="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 cursor-pointer">
+                <span>Hiện mã QR chuyển khoản</span>
+            `;
+            footer.insertBefore(toggleWrap, footer.firstChild);
+            document.getElementById('rec-toggle-qr').addEventListener('change', function () {
+                const box = document.getElementById('rec-vietqr-box');
+                if (box) box.classList.toggle('hidden', !this.checked);
+            });
+        }
+    }
+
+    function updateReceiptQR(invoiceId) {
+        ensureReceiptQRContainer();
+        const inv = appData.invoices.find(i => i.id === invoiceId);
+        const box = document.getElementById('rec-vietqr-box');
+        const toggle = document.getElementById('rec-toggle-qr');
+        if (!inv || !box) return;
+
+        const { qrUrl, addInfo } = buildVietQRInfo(inv);
+        document.getElementById('rec-vietqr-img').src = qrUrl;
+        document.getElementById('rec-vietqr-memo').textContent = addInfo;
+
+        // Mặc định hiện mã QR nếu chưa đóng hoặc hình thức là Chuyển khoản; ẩn gọn nếu đã thu Tiền mặt (vẫn bật lại được)
+        const shouldShow = inv.status !== 'Đã đóng' || String(inv.method || '').toLowerCase().includes('chuyển khoản');
+        box.classList.toggle('hidden', !shouldShow);
+        if (toggle) toggle.checked = shouldShow;
+    }
+
+    // ==========================================
+    // 3. HIỆN MÃ VIETQR NGAY KHI BẤM "THU TIỀN -> CHUYỂN KHOẢN"
+    // ==========================================
+    function ensurePayModalQRContainer() {
+        const form = document.getElementById('form-pay-invoice');
+        if (!form || document.getElementById('pay-vietqr-box')) return;
+
+        const footer = form.querySelector('.border-t.border-slate-100');
+        const qrBox = document.createElement('div');
+        qrBox.id = 'pay-vietqr-box';
+        qrBox.className = 'hidden p-3.5 rounded-2xl border border-sky-200 bg-sky-50/50 text-center space-y-2 fade-in';
+        qrBox.innerHTML = `
+            <p class="text-xs font-bold text-sky-800 flex items-center justify-center gap-1.5">
+                <i class="fa-solid fa-qrcode"></i> Đưa mã này cho phụ huynh quét thanh toán
+            </p>
+            <img id="pay-vietqr-img" src="" alt="Mã VietQR" class="w-44 h-44 object-contain mx-auto bg-white p-1.5 rounded-xl border border-sky-100" />
+            <div class="text-[11px] text-slate-600 space-y-0.5">
+                <p class="font-bold text-slate-800">${escapeHTML(COMPANY_BANK.accountName)}</p>
+                <p class="font-mono font-bold text-sky-700">${escapeHTML(COMPANY_BANK.bankName)} • ${escapeHTML(COMPANY_BANK.accountNo)}</p>
+                <p>Nội dung CK: <strong id="pay-vietqr-memo" class="font-mono text-slate-900"></strong></p>
+            </div>
+        `;
+        if (footer) form.insertBefore(qrBox, footer);
+        else form.appendChild(qrBox);
+
+        // Lắng nghe sự kiện đổi Tiền mặt <-> Chuyển khoản trong modal Thu tiền
+        form.querySelectorAll('input[name="pay-method"]').forEach(radio => {
+            radio.addEventListener('change', () => syncPayModalQRVisibility());
+        });
+    }
+
+    function syncPayModalQRVisibility() {
+        const box = document.getElementById('pay-vietqr-box');
+        if (!box) return;
+        const checked = document.querySelector('#form-pay-invoice input[name="pay-method"]:checked');
+        const isTransfer = checked && checked.value === 'Chuyển khoản';
+        box.classList.toggle('hidden', !isTransfer);
+    }
+
+    function updatePayModalQR(invoiceId) {
+        ensurePayModalQRContainer();
+        const inv = appData.invoices.find(i => i.id === invoiceId);
+        if (!inv) return;
+        const { qrUrl, addInfo } = buildVietQRInfo(inv);
+        document.getElementById('pay-vietqr-img').src = qrUrl;
+        document.getElementById('pay-vietqr-memo').textContent = addInfo;
+        syncPayModalQRVisibility();
+    }
+
+    // Bọc (hook) 2 hàm gốc openReceiptModal và openPayInvoiceModal
+    if (typeof window.openReceiptModal === 'function') {
+        const origOpenReceipt = window.openReceiptModal;
+        window.openReceiptModal = function (id) {
+            origOpenReceipt(id);
+            updateReceiptQR(id);
+        };
+    }
+    if (typeof window.openPayInvoiceModal === 'function') {
+        const origOpenPay = window.openPayInvoiceModal;
+        window.openPayInvoiceModal = function (id) {
+            origOpenPay(id);
+            updatePayModalQR(id);
+        };
+    }
+
+    // ==========================================
+    // 4. TÍNH NĂNG XUẤT FILE EXCEL (.XLSX)
+    // ==========================================
+    function checkXlsxReady() {
+        if (typeof window.XLSX === 'undefined') {
+            showToast('Thư viện xuất Excel chưa tải xong, vui lòng kiểm tra mạng và thử lại.', 'error');
+            return false;
+        }
+        return true;
+    }
+
+    function autoFitCols(rows) {
+        if (!rows || !rows.length) return [];
+        const keys = Object.keys(rows[0]);
+        return keys.map(k => {
+            const maxLen = Math.max(
+                k.length,
+                ...rows.map(r => String(r[k] ?? '').length)
+            );
+            return { wch: Math.min(Math.max(maxLen + 3, 12), 42) };
+        });
+    }
+
+    function getFileScopeTag() {
+        const brTag = activeBranchId === 'ALL' ? 'ToanHeThong' : toUnsignedVN(getBranch(activeBranchId).shortName).replace(/\s+/g, '');
+        const mTag = activeMonth || 'TatCa';
+        return `${brTag}_${mTag}`;
+    }
+
+    // 4.1. Xuất Excel: Học phí & Phiếu thu (Tách sheet Tổng hợp TM/CK + Chi tiết hóa đơn)
+    window.exportFinanceExcel = function () {
+        if (!checkXlsxReady()) return;
+        const filterStat = document.getElementById('finance-filter-status')?.value || 'all';
+        const filterMethod = document.getElementById('finance-filter-method')?.value || 'all';
+        const baseList = filterInvoicesForMonth(filterByBranch(appData.invoices));
+        const list = baseList.filter(i => {
+            const matchStat = filterStat === 'all' || i.status === filterStat;
+            const invMethod = (i.method || 'Tiền mặt').trim();
+            const matchMethod = filterMethod === 'all' || invMethod === filterMethod;
+            return matchStat && matchMethod;
+        });
+
+        if (!list.length) {
+            showToast('Không có dữ liệu hóa đơn nào để xuất Excel', 'info');
+            return;
+        }
+
+        const detailRows = list.map((inv, idx) => {
+            const st = appData.students.find(s => s.id === inv.studentId);
+            return {
+                'STT': idx + 1,
+                'Mã HĐ': inv.code || inv.id.slice(0, 8),
+                'Chi nhánh': getBranch(inv.branchId).shortName,
+                'Học viên': st ? st.name : inv.studentId,
+                'SĐT': st ? st.phone : '',
+                'Lớp học': st ? getStudentClassName(st) : '',
+                'Nội dung thu': inv.desc,
+                'Hình thức': inv.method || 'Tiền mặt',
+                'Số tiền (VNĐ)': Number(inv.amount) || 0,
+                'Hạn đóng': inv.dueDate || '',
+                'Ngày thu': inv.paidDate || '',
+                'Trạng thái': inv.status
+            };
+        });
+
+        const paidList = list.filter(i => i.status === 'Đã đóng');
+        const sumPaid = paidList.reduce((s, i) => s + Number(i.amount), 0);
+        const sumCash = paidList.filter(i => !(i.method || '').toLowerCase().includes('chuyển khoản')).reduce((s, i) => s + Number(i.amount), 0);
+        const sumTransfer = paidList.filter(i => (i.method || '').toLowerCase().includes('chuyển khoản')).reduce((s, i) => s + Number(i.amount), 0);
+        const sumPending = list.filter(i => i.status === 'Chưa đóng').reduce((s, i) => s + Number(i.amount), 0);
+        const sumOverdue = list.filter(i => i.status === 'Quá hạn').reduce((s, i) => s + Number(i.amount), 0);
+
+        const summaryRows = [
+            { 'Hạng mục đối soát': 'Kỳ báo cáo', 'Giá trị': getActiveMonthLabel() },
+            { 'Hạng mục đối soát': 'Phạm vi chi nhánh', 'Giá trị': activeBranchId === 'ALL' ? 'Tất cả chi nhánh' : getBranch(activeBranchId).name },
+            { 'Hạng mục đối soát': 'Tổng đã thu thực tế (VNĐ)', 'Giá trị': sumPaid },
+            { 'Hạng mục đối soát': '  - Trong đó: Tiền mặt (VNĐ)', 'Giá trị': sumCash },
+            { 'Hạng mục đối soát': '  - Trong đó: Chuyển khoản (VNĐ)', 'Giá trị': sumTransfer },
+            { 'Hạng mục đối soát': 'Tổng chưa đóng (VNĐ)', 'Giá trị': sumPending },
+            { 'Hạng mục đối soát': 'Tổng quá hạn (VNĐ)', 'Giá trị': sumOverdue },
+            { 'Hạng mục đối soát': 'Tổng số hóa đơn xuất', 'Giá trị': list.length }
+        ];
+
+        const wb = XLSX.utils.book_new();
+        const wsSummary = XLSX.utils.json_to_sheet(summaryRows);
+        wsSummary['!cols'] = [{ wch: 34 }, { wch: 24 }];
+        const wsDetail = XLSX.utils.json_to_sheet(detailRows);
+        wsDetail['!cols'] = autoFitCols(detailRows);
+
+        XLSX.utils.book_append_sheet(wb, wsSummary, 'Tong_Hop_Thu');
+        XLSX.utils.book_append_sheet(wb, wsDetail, 'Chi_Tiet_Hoa_Don');
+        XLSX.writeFile(wb, `ICDalat_HocPhi_${getFileScopeTag()}.xlsx`);
+        showToast(`Đã xuất Excel ${list.length} hóa đơn học phí!`);
+    };
+
+    // 4.2. Xuất Excel: Danh sách Học viên & CRM
+    window.exportStudentsExcel = function () {
+        if (!checkXlsxReady()) return;
+        const q = (document.getElementById('student-search')?.value || '').toLowerCase().trim();
+        const prog = document.getElementById('student-filter-program')?.value || 'all';
+        const stat = document.getElementById('student-filter-status')?.value || 'all';
+
+        const list = filterByBranch(appData.students).filter(s => {
+            const cName = getStudentClassName(s);
+            const sCode = s.code || s.id;
+            const matchQ = !q || s.name.toLowerCase().includes(q) || (s.parent || '').toLowerCase().includes(q) || (s.phone || '').includes(q) || cName.toLowerCase().includes(q) || sCode.toLowerCase().includes(q);
+            const matchP = prog === 'all' || s.program === prog;
+            const matchS = stat === 'all' || s.status === stat;
+            return matchQ && matchP && matchS;
+        });
+
+        if (!list.length) {
+            showToast('Không có dữ liệu học viên nào để xuất Excel', 'info');
+            return;
+        }
+
+        const rows = list.map((s, idx) => ({
+            'STT': idx + 1,
+            'Mã HV': s.code || s.id.slice(0, 8),
+            'Chi nhánh': getBranch(s.branchId).shortName,
+            'Họ và tên': s.name,
+            'Năm sinh / Tuổi': s.birthYear || '',
+            'Số điện thoại': s.phone,
+            'Phụ huynh': s.parent || '',
+            'Chương trình': s.program || '',
+            'Lớp học': getStudentClassName(s),
+            'Trạng thái học tập': s.status || '',
+            'Trạng thái học phí': s.tuitionStatus || '',
+            'Học phí khóa (VNĐ)': Number(s.tuitionFee) || 0,
+            'Ghi chú': s.note || ''
+        }));
+
+        const wb = XLSX.utils.book_new();
+        const ws = XLSX.utils.json_to_sheet(rows);
+        ws['!cols'] = autoFitCols(rows);
+        XLSX.utils.book_append_sheet(wb, ws, 'Danh_Sach_Hoc_Vien');
+        XLSX.writeFile(wb, `ICDalat_HocVien_${getFileScopeTag()}.xlsx`);
+        showToast(`Đã xuất Excel ${list.length} học viên!`);
+    };
+
+    // 4.3. Xuất Excel: Báo cáo Điều hành & Lãi - Lỗ (P&L) (Chỉ Giám đốc)
+    window.exportDirectorPnlExcel = function () {
+        if (currentRole !== 'director') {
+            showToast('Chỉ Giám đốc mới có quyền xuất báo cáo P&L', 'error');
+            return;
+        }
+        if (!checkXlsxReady()) return;
+
+        const wb = XLSX.utils.book_new();
+
+        // Sheet 1: Tổng hợp P&L theo từng chi nhánh + Toàn hệ thống
+        const pnlRows = appData.branches.map(b => {
+            const st = getBranchPnlStats(b.id);
+            const monthInv = filterByMonth(appData.invoices, 'dueDate').filter(i => i.branchId === b.id && i.status === 'Đã đóng');
+            const cash = monthInv.filter(i => !(i.method || '').toLowerCase().includes('chuyển khoản')).reduce((s, i) => s + Number(i.amount), 0);
+            const transfer = monthInv.filter(i => (i.method || '').toLowerCase().includes('chuyển khoản')).reduce((s, i) => s + Number(i.amount), 0);
+            return {
+                'Chi nhánh': b.shortName,
+                'Doanh thu thực thu (VNĐ)': st.rev,
+                'Tiền mặt (VNĐ)': cash,
+                'Chuyển khoản (VNĐ)': transfer,
+                'Quỹ lương GV (VNĐ)': st.salary,
+                'Chi phí vận hành (VNĐ)': st.expenses,
+                'Lợi nhuận ròng (VNĐ)': st.profit,
+                'Biên lợi nhuận (%)': `${st.margin}%`
+            };
+        });
+        const total = getBranchPnlStats('ALL');
+        const allPaid = filterByMonth(appData.invoices, 'dueDate').filter(i => i.status === 'Đã đóng');
+        pnlRows.push({
+            'Chi nhánh': 'TỔNG TOÀN HỆ THỐNG',
+            'Doanh thu thực thu (VNĐ)': total.rev,
+            'Tiền mặt (VNĐ)': allPaid.filter(i => !(i.method || '').toLowerCase().includes('chuyển khoản')).reduce((s, i) => s + Number(i.amount), 0),
+            'Chuyển khoản (VNĐ)': allPaid.filter(i => (i.method || '').toLowerCase().includes('chuyển khoản')).reduce((s, i) => s + Number(i.amount), 0),
+            'Quỹ lương GV (VNĐ)': total.salary,
+            'Chi phí vận hành (VNĐ)': total.expenses,
+            'Lợi nhuận ròng (VNĐ)': total.profit,
+            'Biên lợi nhuận (%)': `${total.margin}%`
+        });
+
+        const wsPnl = XLSX.utils.json_to_sheet(pnlRows);
+        wsPnl['!cols'] = autoFitCols(pnlRows);
+        XLSX.utils.book_append_sheet(wb, wsPnl, 'Bao_Cao_PnL');
+
+        // Sheet 2: Chi phí vận hành
+        const expList = filterByMonth(filterByBranch(appData.expenses, true), 'date');
+        const expRows = expList.map((e, i) => ({
+            'STT': i + 1,
+            'Chi nhánh': e.branchId === 'ALL' ? 'Dùng chung' : getBranch(e.branchId).shortName,
+            'Hạng mục': e.category,
+            'Mô tả': e.desc,
+            'Số tiền (VNĐ)': Number(e.amount) || 0,
+            'Ngày chi': e.date
+        }));
+        const wsExp = XLSX.utils.json_to_sheet(expRows.length ? expRows : [{ 'Thông báo': 'Chưa có khoản chi trong kỳ' }]);
+        wsExp['!cols'] = autoFitCols(expRows.length ? expRows : [{ 'Thông báo': 'Chưa có khoản chi trong kỳ' }]);
+        XLSX.utils.book_append_sheet(wb, wsExp, 'Chi_Phi_Van_Hanh');
+
+        // Sheet 3: Bảng lương giáo viên
+        const tcRows = filterByBranch(appData.teachers, true).map((t, i) => ({
+            'STT': i + 1,
+            'Mã GV': t.code || t.id.slice(0, 8),
+            'Họ tên giáo viên': t.name,
+            'Chi nhánh': t.branchId === 'ALL' ? 'Liên cơ sở' : getBranch(t.branchId).shortName,
+            'Vai trò': t.type,
+            'Giờ dạy/tháng': Number(t.hours) || 0,
+            'Đơn giá/giờ (VNĐ)': Number(t.rate) || 0,
+            'Lương tạm tính (VNĐ)': (Number(t.hours) || 0) * (Number(t.rate) || 0)
+        }));
+        const wsTc = XLSX.utils.json_to_sheet(tcRows.length ? tcRows : [{ 'Thông báo': 'Chưa có giáo viên' }]);
+        wsTc['!cols'] = autoFitCols(tcRows.length ? tcRows : [{ 'Thông báo': 'Chưa có giáo viên' }]);
+        XLSX.utils.book_append_sheet(wb, wsTc, 'Bang_Luong_GV');
+
+        XLSX.writeFile(wb, `ICDalat_BaoCaoPnL_${getFileScopeTag()}.xlsx`);
+        showToast('Đã xuất file Excel Báo cáo P&L đầy đủ!');
+    };
+
+    // ==========================================
+    // 5. TỰ ĐỘNG GẮN CÁC NÚT "XUẤT EXCEL" VÀO GIAO DIỆN
+    // ==========================================
+    function injectExportButtons() {
+        // 1. Nút Xuất Excel ở tab Học phí & Phiếu thu
+        const finAddBtn = document.querySelector('#tab-finance button[onclick="openInvoiceModal()"]');
+        if (finAddBtn && !document.getElementById('btn-export-finance-xlsx')) {
+            const wrap = document.createElement('div');
+            wrap.className = 'flex items-center gap-2 flex-wrap';
+            finAddBtn.parentNode.insertBefore(wrap, finAddBtn);
+
+            const exBtn = document.createElement('button');
+            exBtn.id = 'btn-export-finance-xlsx';
+            exBtn.type = 'button';
+            exBtn.onclick = window.exportFinanceExcel;
+            exBtn.className = 'inline-flex items-center justify-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium px-3.5 py-2 rounded-xl shadow-xs transition-all';
+            exBtn.innerHTML = '<i class="fa-solid fa-file-excel text-xs"></i><span>Xuất Excel</span>';
+
+            wrap.appendChild(exBtn);
+            wrap.appendChild(finAddBtn);
+        }
+
+        // 2. Nút Xuất Excel ở tab Học viên & CRM
+        const stAddBtn = document.querySelector('#tab-students button[onclick="openStudentModal()"]');
+        if (stAddBtn && !document.getElementById('btn-export-students-xlsx')) {
+            const wrap = document.createElement('div');
+            wrap.className = 'flex items-center gap-2 shrink-0';
+            stAddBtn.parentNode.insertBefore(wrap, stAddBtn);
+
+            const exBtn = document.createElement('button');
+            exBtn.id = 'btn-export-students-xlsx';
+            exBtn.type = 'button';
+            exBtn.onclick = window.exportStudentsExcel;
+            exBtn.className = 'inline-flex items-center justify-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium px-3.5 py-2 rounded-xl shadow-xs transition-all';
+            exBtn.innerHTML = '<i class="fa-solid fa-file-excel text-xs"></i><span>Xuất Excel</span>';
+
+            wrap.appendChild(exBtn);
+            wrap.appendChild(stAddBtn);
+        }
+
+        // 3. Nút Xuất Excel Báo cáo P&L ở Góc Giám đốc
+        const dirKpiBtn = document.querySelector('#tab-director button[onclick="openKpiModal()"]');
+        if (dirKpiBtn && !document.getElementById('btn-export-pnl-xlsx')) {
+            const exBtn = document.createElement('button');
+            exBtn.id = 'btn-export-pnl-xlsx';
+            exBtn.type = 'button';
+            exBtn.onclick = window.exportDirectorPnlExcel;
+            exBtn.className = 'inline-flex items-center gap-2 bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold px-3.5 py-2.5 rounded-xl shadow-xs transition-all';
+            exBtn.innerHTML = '<i class="fa-solid fa-file-excel"></i><span>Xuất Excel P&L</span>';
+            dirKpiBtn.parentNode.insertBefore(exBtn, dirKpiBtn);
+        }
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', injectExportButtons);
+    } else {
+        injectExportButtons();
+    }
+})();
+</script>
 </body>
 </html>
