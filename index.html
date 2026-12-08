@@ -4291,6 +4291,927 @@
         injectExportButtons();
     }
 })();
+</script><!-- =========================================================================
+     IC DALAT ADD-ON V2:
+     1. Sửa lỗi nhập số tiền lẻ (3.516.000đ, 125.500đ...) trên toàn bộ form
+     2. Thêm phân hệ Quản lý Sách vở / Giáo trình (Tồn kho + Xuất sách cho HV)
+     3. Mở phân hệ Chi tiền cơ sở cho Lễ tân (đồng bộ thẳng vào P&L Giám đốc)
+     Hướng dẫn: Copy toàn bộ đoạn này dán ngay phía trên thẻ </body> ở cuối file index.html
+     ========================================================================= -->
+
+<script>
+(function initIcDalatBooksExpensesAndStepFix() {
+    // ==========================================
+    // 1. VÁ LỖI KHÔNG NHẬP ĐƯỢC SỐ TIỀN LẺ (step="50000" -> step="any")
+    // ==========================================
+    function unlockDecimalAndOddAmounts(root = document) {
+        const ids = ['st-tuition-fee', 'inv-amount', 'exp-amount', 'tc-rate'];
+        ids.forEach(id => {
+            const el = document.getElementById(id);
+            if (el) {
+                el.setAttribute('step', 'any');
+                el.setAttribute('min', '0');
+            }
+        });
+        // Mở khóa luôn các ô nhập tiền khác có step >= 1000 (như ô KPI tháng)
+        root.querySelectorAll('input[type="number"]').forEach(inp => {
+            const stepVal = Number(inp.getAttribute('step'));
+            if (stepVal >= 1000) {
+                inp.setAttribute('step', 'any');
+            }
+        });
+    }
+
+    // Theo dõi DOM khi mở modal KPI hoặc modal sinh động để luôn bỏ giới hạn bước nhảy
+    const stepObserver = new MutationObserver(() => unlockDecimalAndOddAmounts());
+
+    // ==========================================
+    // 2. TRẠNG THÁI DỮ LIỆU SÁCH VỞ & CHI TIỀN
+    // ==========================================
+    let booksData = [];
+    let bookLogsData = [];
+    let booksTableMissing = false;
+    let activeSubTab = 'books'; // 'books' | 'expenses'
+
+    // ==========================================
+    // 3. CHÈN GIAO DIỆN SIDEBAR, TAB CHÍNH & CÁC MODAL
+    // ==========================================
+    function injectBooksExpensesUI() {
+        // 3.1. Thêm mục menu "Sách vở & Chi tiền" vào Sidebar (ngay dưới "Học phí & Phiếu thu")
+        if (!document.getElementById('nav-books-expenses')) {
+            const financeBtn = document.querySelector('nav button[data-tab="finance"]');
+            if (financeBtn) {
+                const btn = document.createElement('button');
+                btn.id = 'nav-books-expenses';
+                btn.setAttribute('data-tab', 'books_expenses');
+                btn.setAttribute('onclick', "switchTab('books_expenses')");
+                btn.className = 'nav-item w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-all text-slate-600 hover:bg-slate-50';
+                btn.innerHTML = `<i class="fa-solid fa-book-open w-5 text-center"></i><span>Sách vở & Chi tiền</span>`;
+                financeBtn.insertAdjacentElement('afterend', btn);
+            }
+        }
+
+        // 3.2. Thêm nội dung Tab "Sách vở & Chi tiền" vào <main>
+        const mainEl = document.querySelector('main');
+        if (mainEl && !document.getElementById('tab-books_expenses')) {
+            const sec = document.createElement('section');
+            sec.id = 'tab-books_expenses';
+            sec.className = 'tab-content hidden space-y-6 fade-in';
+            sec.innerHTML = `
+                <!-- Cảnh báo nếu chưa chạy file SQL tạo bảng sách -->
+                <div id="books-sql-warning" class="hidden p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-start gap-3">
+                    <i class="fa-solid fa-triangle-exclamation text-amber-600 text-base mt-0.5"></i>
+                    <div>
+                        <p class="font-bold text-sm">Chưa khởi tạo bảng Sách vở trên Supabase</p>
+                        <p class="mt-0.5">Vui lòng chạy tệp <strong>sql_bo_sung_sach_va_chi_tien.sql</strong> trong <em>SQL Editor</em> của Supabase, sau đó tải lại trang (F5) để kích hoạt đầy đủ tính năng Sách vở & Chi tiền cơ sở.</p>
+                    </div>
+                </div>
+
+                <!-- Chuyển nhanh 2 phân mục: Sách vở & Chi tiền -->
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div class="inline-flex bg-white p-1 rounded-xl border border-slate-200 shadow-xs self-start">
+                        <button type="button" id="subtab-btn-books" onclick="switchBooksExpensesSubTab('books')" class="px-4 py-2 text-sm font-semibold rounded-lg bg-indigo-600 text-white transition-all">
+                            <i class="fa-solid fa-book mr-1.5"></i> Quản lý Sách vở
+                        </button>
+                        <button type="button" id="subtab-btn-expenses" onclick="switchBooksExpensesSubTab('expenses')" class="px-4 py-2 text-sm font-medium rounded-lg text-slate-600 hover:text-slate-900 transition-all">
+                            <i class="fa-solid fa-money-bill-transfer mr-1.5"></i> Chi tiền cơ sở
+                        </button>
+                    </div>
+                    <div id="books-expenses-actions" class="flex flex-wrap items-center gap-2"></div>
+                </div>
+
+                <!-- ===== PHÂN MỤC A: QUẢN LÝ SÁCH VỞ / GIÁO TRÌNH ===== -->
+                <div id="subpanel-books" class="space-y-6">
+                    <!-- 3 thẻ KPI Sách vở -->
+                    <div class="grid grid-cols-1 md:grid-cols-3 gap-5">
+                        <div class="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs">
+                            <div class="flex items-center justify-between">
+                                <p class="text-sm font-medium text-slate-500">Tổng đầu sách / Tồn kho</p>
+                                <span class="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center"><i class="fa-solid fa-boxes-stacked"></i></span>
+                            </div>
+                            <p id="bk-stat-stock" class="text-2xl font-bold text-slate-900 mt-3">0 cuốn</p>
+                            <p id="bk-stat-titles" class="text-xs text-slate-500 mt-1">0 đầu sách đang quản lý</p>
+                        </div>
+                        <div class="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs">
+                            <div class="flex items-center justify-between">
+                                <p class="text-sm font-medium text-slate-500">Đã xuất cho học viên</p>
+                                <span class="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center"><i class="fa-solid fa-book-open-reader"></i></span>
+                            </div>
+                            <p id="bk-stat-exported" class="text-2xl font-bold text-emerald-600 mt-3">0 cuốn</p>
+                            <p id="bk-stat-exported-sub" class="text-xs text-slate-500 mt-1">Trong kỳ đang chọn</p>
+                        </div>
+                        <div class="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs">
+                            <div class="flex items-center justify-between">
+                                <p class="text-sm font-medium text-slate-500">Tổng tiền sách đã xuất</p>
+                                <span class="w-9 h-9 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center"><i class="fa-solid fa-coins"></i></span>
+                            </div>
+                            <p id="bk-stat-revenue" class="text-2xl font-bold text-amber-600 mt-3">0 đ</p>
+                            <p class="text-xs text-slate-500 mt-1">Theo lịch sử giao sách</p>
+                        </div>
+                    </div>
+
+                    <!-- Bảng Kho sách -->
+                    <div class="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
+                        <div class="px-6 py-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div>
+                                <h3 class="font-bold text-slate-900">Kho Sách vở & Giáo trình</h3>
+                                <p class="text-xs text-slate-500 mt-0.5">Theo dõi tồn kho, nhập thêm sách hoặc xuất sách giao cho học viên</p>
+                            </div>
+                            <div class="flex flex-wrap gap-2">
+                                <button type="button" onclick="openIssueBookModal()" class="inline-flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl shadow-xs">
+                                    <i class="fa-solid fa-hand-holding-heart"></i> Xuất sách cho HV
+                                </button>
+                                <button type="button" onclick="openBookModal()" class="inline-flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl shadow-xs">
+                                    <i class="fa-solid fa-plus"></i> Thêm đầu sách
+                                </button>
+                            </div>
+                        </div>
+                        <div class="overflow-x-auto">
+                            <table class="w-full text-left border-collapse">
+                                <thead>
+                                    <tr class="bg-slate-50/80 border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase">
+                                        <th class="py-3.5 px-4">Mã / Chi nhánh</th>
+                                        <th class="py-3.5 px-4">Tên sách & Chương trình</th>
+                                        <th class="py-3.5 px-4 text-right">Đơn giá</th>
+                                        <th class="py-3.5 px-4 text-center">Tồn kho</th>
+                                        <th class="py-3.5 px-4 text-right">Thao tác</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="books-table-body" class="divide-y divide-slate-100 text-sm"></tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    <!-- Bảng Lịch sử Nhập / Xuất sách -->
+                    <div class="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
+                        <div class="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
+                            <div>
+                                <h3 class="font-bold text-slate-900">Lịch sử Nhập / Xuất sách</h3>
+                                <p class="text-xs text-slate-500 mt-0.5">Ghi nhận chi tiết ngày giao sách cho học viên và phiếu nhập kho</p>
+                            </div>
+                        </div>
+                        <div class="overflow-x-auto max-h-96 overflow-y-auto">
+                            <table class="w-full text-left border-collapse">
+                                <thead class="sticky top-0 bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase">
+                                    <tr>
+                                        <th class="py-3 px-4">Ngày / CN</th>
+                                        <th class="py-3 px-4">Loại</th>
+                                        <th class="py-3 px-4">Tên sách</th>
+                                        <th class="py-3 px-4">Học viên / Ghi chú</th>
+                                        <th class="py-3 px-4 text-center">SL</th>
+                                        <th class="py-3 px-4 text-right">Thành tiền</th>
+                                        <th class="py-3 px-4 text-right">Xóa</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="book-logs-table-body" class="divide-y divide-slate-100 text-sm"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- ===== PHÂN MỤC B: CHI TIỀN CƠ SỞ (PHIẾU CHI) ===== -->
+                <div id="subpanel-expenses" class="hidden space-y-6">
+                    <div class="grid grid-cols-1 md:grid-cols-3 gap-5">
+                        <div class="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs">
+                            <div class="flex items-center justify-between">
+                                <p class="text-sm font-medium text-slate-500">Tổng chi trong kỳ</p>
+                                <span class="w-9 h-9 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center"><i class="fa-solid fa-money-bill-transfer"></i></span>
+                            </div>
+                            <p id="branch-exp-total" class="text-2xl font-bold text-rose-600 mt-3">0 đ</p>
+                            <p id="branch-exp-period" class="text-xs text-slate-500 mt-1">Kỳ báo cáo hiện tại</p>
+                        </div>
+                        <div class="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs">
+                            <div class="flex items-center justify-between">
+                                <p class="text-sm font-medium text-slate-500">Số phiếu chi đã lập</p>
+                                <span class="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center"><i class="fa-solid fa-receipt"></i></span>
+                            </div>
+                            <p id="branch-exp-count" class="text-2xl font-bold text-slate-900 mt-3">0</p>
+                            <p class="text-xs text-slate-500 mt-1">Tự động đồng bộ vào báo cáo Giám đốc</p>
+                        </div>
+                        <div class="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs flex flex-col justify-center">
+                            <button type="button" onclick="openBranchExpenseModal()" class="w-full py-3 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold rounded-xl shadow-xs flex items-center justify-center gap-2 transition-all">
+                                <i class="fa-solid fa-plus"></i> Ghi khoản chi mới
+                            </button>
+                            <p class="text-[11px] text-slate-400 text-center mt-2">Mua nước, văn phòng phẩm, in ấn, học liệu...</p>
+                        </div>
+                    </div>
+
+                    <div class="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
+                        <div class="px-6 py-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div>
+                                <h3 class="font-bold text-slate-900">Danh sách Phiếu chi cơ sở</h3>
+                                <p class="text-xs text-slate-500 mt-0.5">Lễ tân được tạo & theo dõi khoản chi của cơ sở mình • Chỉ Giám đốc có quyền xóa</p>
+                            </div>
+                            <button type="button" onclick="openBranchExpenseModal()" class="inline-flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl shadow-xs">
+                                <i class="fa-solid fa-plus"></i> Thêm khoản chi
+                            </button>
+                        </div>
+                        <div class="overflow-x-auto">
+                            <table class="w-full text-left border-collapse">
+                                <thead>
+                                    <tr class="bg-slate-50/80 border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase">
+                                        <th class="py-3.5 px-4">Ngày / Chi nhánh</th>
+                                        <th class="py-3.5 px-4">Hạng mục chi</th>
+                                        <th class="py-3.5 px-4">Mô tả chi tiết</th>
+                                        <th class="py-3.5 px-4 text-right">Số tiền</th>
+                                        <th class="py-3.5 px-4 text-right">Thao tác</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="branch-expenses-table-body" class="divide-y divide-slate-100 text-sm"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            `;
+            mainEl.appendChild(sec);
+        }
+
+        // 3.3. Chèn Modal Thêm / Sửa Đầu sách
+        if (!document.getElementById('modal-book')) {
+            const mBook = document.createElement('div');
+            mBook.id = 'modal-book';
+            mBook.className = 'fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4';
+            mBook.innerHTML = `
+                <div class="bg-white rounded-2xl shadow-xl w-full max-w-md overflow-hidden fade-in">
+                    <div class="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
+                        <h3 id="modal-book-title" class="font-bold text-slate-900 text-lg">Thêm đầu sách / giáo trình</h3>
+                        <button type="button" onclick="closeModal('modal-book')" class="text-slate-400 hover:text-slate-600 p-1"><i class="fa-solid fa-xmark text-lg"></i></button>
+                    </div>
+                    <form id="form-book" onsubmit="handleSaveBook(event)" class="p-6 space-y-4">
+                        <input type="hidden" id="bk-edit-id">
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-600 mb-1">Chi nhánh lưu kho *</label>
+                            <select id="bk-branch" required class="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl bg-white focus:outline-none focus:border-indigo-500 font-medium"></select>
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-600 mb-1">Tên sách / Giáo trình *</label>
+                            <input type="text" id="bk-title" required placeholder="VD: Family and Friends 1, Academy Stars 2..." class="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-indigo-500">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-600 mb-1">Chương trình</label>
+                            <input type="text" id="bk-program" list="datalist-programs" placeholder="VD: Tiếng Anh Trẻ em" class="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-indigo-500">
+                        </div>
+                        <div class="grid grid-cols-2 gap-4">
+                            <div>
+                                <label class="block text-xs font-semibold text-slate-600 mb-1">Đơn giá bán (VNĐ) *</label>
+                                <input type="number" id="bk-price" required min="0" step="any" placeholder="185000" class="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-indigo-500">
+                            </div>
+                            <div>
+                                <label class="block text-xs font-semibold text-slate-600 mb-1">Số lượng tồn kho *</label>
+                                <input type="number" id="bk-stock" required min="0" value="10" class="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-indigo-500">
+                            </div>
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-600 mb-1">Ghi chú</label>
+                            <input type="text" id="bk-note" placeholder="VD: Kèm Workbook + File nghe..." class="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-indigo-500">
+                        </div>
+                        <div class="pt-3 flex justify-end gap-2 border-t border-slate-100">
+                            <button type="button" onclick="closeModal('modal-book')" class="px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 rounded-xl">Hủy</button>
+                            <button type="submit" class="px-5 py-2 text-sm font-medium bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl shadow-xs">Lưu đầu sách</button>
+                        </div>
+                    </form>
+                </div>
+            `;
+            document.body.appendChild(mBook);
+        }
+
+        // 3.4. Chèn Modal Xuất sách cho Học viên / Nhập thêm kho
+        if (!document.getElementById('modal-issue-book')) {
+            const mIssue = document.createElement('div');
+            mIssue.id = 'modal-issue-book';
+            mIssue.className = 'fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4';
+            mIssue.innerHTML = `
+                <div class="bg-white rounded-2xl shadow-xl w-full max-w-md overflow-hidden fade-in">
+                    <div class="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
+                        <h3 id="modal-issue-title" class="font-bold text-slate-900 text-lg">Xuất sách cho học viên</h3>
+                        <button type="button" onclick="closeModal('modal-issue-book')" class="text-slate-400 hover:text-slate-600 p-1"><i class="fa-solid fa-xmark text-lg"></i></button>
+                    </div>
+                    <form id="form-issue-book" onsubmit="handleSaveBookTransaction(event)" class="p-6 space-y-4">
+                        <input type="hidden" id="ib-action-type" value="export">
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-600 mb-1">Chọn đầu sách *</label>
+                            <select id="ib-book-id" required onchange="onIssueBookSelectChange()" class="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl bg-white focus:outline-none focus:border-indigo-500 font-medium"></select>
+                        </div>
+                        <div id="ib-student-wrap">
+                            <label class="block text-xs font-semibold text-slate-600 mb-1">Học viên nhận sách *</label>
+                            <select id="ib-student-id" class="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl bg-white focus:outline-none focus:border-indigo-500"></select>
+                        </div>
+                        <div class="grid grid-cols-2 gap-4">
+                            <div>
+                                <label class="block text-xs font-semibold text-slate-600 mb-1">Số lượng *</label>
+                                <input type="number" id="ib-qty" required min="1" value="1" oninput="updateIssueBookTotal()" class="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-indigo-500">
+                            </div>
+                            <div>
+                                <label class="block text-xs font-semibold text-slate-600 mb-1">Đơn giá (VNĐ) *</label>
+                                <input type="number" id="ib-price" required min="0" step="any" oninput="updateIssueBookTotal()" class="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-indigo-500">
+                            </div>
+                        </div>
+                        <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between text-sm">
+                            <span class="font-medium text-slate-600">Thành tiền:</span>
+                            <strong id="ib-total-preview" class="text-base font-extrabold text-indigo-600">0 đ</strong>
+                        </div>
+                        <div id="ib-invoice-options" class="space-y-3 p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
+                            <label class="flex items-center gap-2 text-xs font-semibold text-emerald-900 cursor-pointer select-none">
+                                <input type="checkbox" id="ib-create-invoice" checked class="w-4 h-4 rounded text-emerald-600 cursor-pointer">
+                                <span>Tự động tạo Phiếu thu tiền sách vào mục Học phí</span>
+                            </label>
+                            <div class="grid grid-cols-2 gap-3">
+                                <select id="ib-pay-method" class="px-3 py-1.5 text-xs font-semibold border border-emerald-200 rounded-lg bg-white">
+                                    <option value="Tiền mặt">Tiền mặt</option>
+                                    <option value="Chuyển khoản">Chuyển khoản</option>
+                                </select>
+                                <select id="ib-pay-status" class="px-3 py-1.5 text-xs font-semibold border border-emerald-200 rounded-lg bg-white">
+                                    <option value="Đã đóng">Đã đóng ngay</option>
+                                    <option value="Chưa đóng">Ghi nợ (Chưa đóng)</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-600 mb-1">Ngày thực hiện & Ghi chú</label>
+                            <div class="grid grid-cols-2 gap-3">
+                                <input type="date" id="ib-date" required class="px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-indigo-500">
+                                <input type="text" id="ib-note" placeholder="Ghi chú thêm..." class="px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-indigo-500">
+                            </div>
+                        </div>
+                        <div class="pt-3 flex justify-end gap-2 border-t border-slate-100">
+                            <button type="button" onclick="closeModal('modal-issue-book')" class="px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 rounded-xl">Hủy</button>
+                            <button type="submit" id="ib-submit-btn" class="px-5 py-2 text-sm font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl shadow-xs">Xác nhận xuất sách</button>
+                        </div>
+                    </form>
+                </div>
+            `;
+            document.body.appendChild(mIssue);
+        }
+    }
+
+    // ==========================================
+    // 4. ĐỒNG BỘ DỮ LIỆU SÁCH VỞ & CHI TIỀN CƠ SỞ
+    // ==========================================
+    async function syncBooksAndBranchExpenses() {
+        if (!currentUser) return;
+        try {
+            const [rBooks, rLogs] = await Promise.all([
+                sb.from('ic_books').select('*').order('created_at', { ascending: false }),
+                sb.from('ic_book_logs').select('*').order('created_at', { ascending: false }).limit(200)
+            ]);
+
+            if (rBooks.error && String(rBooks.error.code) === '42P01') {
+                booksTableMissing = true;
+                booksData = [];
+                bookLogsData = [];
+            } else {
+                booksTableMissing = false;
+                booksData = (rBooks.data || []).map(b => ({
+                    id: b.id,
+                    branchId: b.branch_id,
+                    code: b.code,
+                    title: b.title,
+                    program: b.program || '',
+                    unitPrice: Number(b.unit_price) || 0,
+                    stock: Number(b.stock) || 0,
+                    note: b.note || ''
+                }));
+                bookLogsData = (rLogs.data || []).map(l => ({
+                    id: l.id,
+                    branchId: l.branch_id,
+                    bookId: l.book_id,
+                    studentId: l.student_id,
+                    actionType: l.action_type,
+                    quantity: Number(l.quantity) || 1,
+                    unitPrice: Number(l.unit_price) || 0,
+                    totalAmount: Number(l.total_amount) || 0,
+                    paymentMethod: l.payment_method || 'Tiền mặt',
+                    note: l.note || '',
+                    logDate: l.log_date
+                }));
+            }
+
+            // Nếu là Lễ tân, tải thêm danh sách chi tiền của đúng chi nhánh mình
+            if (currentRole !== 'director') {
+                const { data: expData } = await sb
+                    .from('ic_expenses')
+                    .select('*')
+                    .order('expense_date', { ascending: false });
+                if (expData) {
+                    appData.expenses = expData.map(e => ({
+                        id: e.id,
+                        branchId: e.branch_id || 'ALL',
+                        category: e.category,
+                        desc: e.description,
+                        amount: Number(e.amount) || 0,
+                        date: e.expense_date
+                    }));
+                }
+            }
+        } catch (err) {
+            console.error('Sync books/expenses error:', err);
+        }
+    }
+
+    // ==========================================
+    // 5. HIỂN THỊ TAB SÁCH VỞ & CHI TIỀN
+    // ==========================================
+    window.switchBooksExpensesSubTab = function (sub) {
+        activeSubTab = sub;
+        const btnB = document.getElementById('subtab-btn-books');
+        const btnE = document.getElementById('subtab-btn-expenses');
+        const panelB = document.getElementById('subpanel-books');
+        const panelE = document.getElementById('subpanel-expenses');
+        if (!btnB || !btnE) return;
+
+        if (sub === 'books') {
+            btnB.className = 'px-4 py-2 text-sm font-semibold rounded-lg bg-indigo-600 text-white transition-all';
+            btnE.className = 'px-4 py-2 text-sm font-medium rounded-lg text-slate-600 hover:text-slate-900 transition-all';
+            panelB.classList.remove('hidden');
+            panelE.classList.add('hidden');
+        } else {
+            btnE.className = 'px-4 py-2 text-sm font-semibold rounded-lg bg-indigo-600 text-white transition-all';
+            btnB.className = 'px-4 py-2 text-sm font-medium rounded-lg text-slate-600 hover:text-slate-900 transition-all';
+            panelE.classList.remove('hidden');
+            panelB.classList.add('hidden');
+        }
+        renderBooksAndExpensesTab();
+    };
+
+    window.renderBooksAndExpensesTab = function () {
+        const warn = document.getElementById('books-sql-warning');
+        if (warn) warn.classList.toggle('hidden', !booksTableMissing);
+
+        const isDir = currentRole === 'director';
+        const actionsWrap = document.getElementById('books-expenses-actions');
+        if (actionsWrap) {
+            actionsWrap.innerHTML = activeSubTab === 'books'
+                ? `<button type="button" onclick="exportBooksExcel()" class="inline-flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-medium px-3.5 py-2 rounded-xl shadow-xs"><i class="fa-solid fa-file-excel text-xs"></i> Xuất Excel Sách</button>`
+                : `<button type="button" onclick="exportBranchExpensesExcel()" class="inline-flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-medium px-3.5 py-2 rounded-xl shadow-xs"><i class="fa-solid fa-file-excel text-xs"></i> Xuất Excel Chi tiền</button>`;
+        }
+
+        // --- A. RENDER SÁCH VỞ ---
+        const scopedBooks = filterByBranch(booksData);
+        const scopedLogs = filterByMonth(filterByBranch(bookLogsData), 'logDate');
+
+        const totalStock = scopedBooks.reduce((s, b) => s + b.stock, 0);
+        const exportedLogs = scopedLogs.filter(l => l.actionType === 'export');
+        const totalExportedQty = exportedLogs.reduce((s, l) => s + l.quantity, 0);
+        const totalExportedRev = exportedLogs.reduce((s, l) => s + l.totalAmount, 0);
+
+        const elStock = document.getElementById('bk-stat-stock');
+        if (elStock) elStock.textContent = `${totalStock} cuốn`;
+        const elTitles = document.getElementById('bk-stat-titles');
+        if (elTitles) elTitles.textContent = `${scopedBooks.length} đầu sách đang quản lý`;
+        const elExp = document.getElementById('bk-stat-exported');
+        if (elExp) elExp.textContent = `${totalExportedQty} cuốn`;
+        const elExpSub = document.getElementById('bk-stat-exported-sub');
+        if (elExpSub) elExpSub.textContent = `Kỳ: ${getActiveMonthLabel()}`;
+        const elRev = document.getElementById('bk-stat-revenue');
+        if (elRev) elRev.textContent = formatVND(totalExportedRev);
+
+        const bkBody = document.getElementById('books-table-body');
+        if (bkBody) {
+            bkBody.innerHTML = scopedBooks.length ? scopedBooks.map(b => {
+                const stockCls = b.stock <= 5 ? 'bg-rose-50 text-rose-700 border-rose-200' : 'bg-emerald-50 text-emerald-700 border-emerald-200';
+                return `
+                    <tr class="hover:bg-slate-50">
+                        <td class="py-3.5 px-4">
+                            <p class="font-mono text-xs font-semibold text-slate-500">${escapeHTML(b.code)}</p>
+                            <div class="mt-1">${getBranchBadgeHTML(b.branchId)}</div>
+                        </td>
+                        <td class="py-3.5 px-4">
+                            <p class="font-semibold text-slate-900">${escapeHTML(b.title)}</p>
+                            <p class="text-xs text-slate-500">${escapeHTML(b.program || 'Giáo trình chung')} ${b.note ? '• ' + escapeHTML(b.note) : ''}</p>
+                        </td>
+                        <td class="py-3.5 px-4 text-right font-bold text-slate-800 whitespace-nowrap">${formatVND(b.unitPrice)}</td>
+                        <td class="py-3.5 px-4 text-center">
+                            <span class="px-2.5 py-1 rounded-full text-xs font-bold border ${stockCls}">${b.stock} cuốn</span>
+                        </td>
+                        <td class="py-3.5 px-4 text-right whitespace-nowrap space-x-1">
+                            <button type="button" onclick="openIssueBookModal('${b.id}', 'export')" class="px-2.5 py-1 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg">Xuất sách</button>
+                            <button type="button" onclick="openIssueBookModal('${b.id}', 'import')" title="Nhập thêm kho" class="px-2 py-1 text-xs font-semibold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg">+ Nhập kho</button>
+                            <button type="button" onclick="openBookModal('${b.id}')" title="Sửa đầu sách" class="p-1.5 text-slate-400 hover:text-amber-600 rounded-lg hover:bg-amber-50"><i class="fa-regular fa-pen-to-square"></i></button>
+                            ${isDir ? `<button type="button" onclick="deleteBook('${b.id}')" title="Xóa (Chỉ Giám đốc)" class="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50"><i class="fa-regular fa-trash-can"></i></button>` : ''}
+                        </td>
+                    </tr>
+                `;
+            }).join('') : `<tr><td colspan="5" class="py-10 text-center text-slate-400">Chưa có đầu sách nào. Bấm <strong>+ Thêm đầu sách</strong> để bắt đầu quản lý kho sách.</td></tr>`;
+        }
+
+        const logBody = document.getElementById('book-logs-table-body');
+        if (logBody) {
+            logBody.innerHTML = scopedLogs.length ? scopedLogs.map(l => {
+                const bk = booksData.find(x => x.id === l.bookId);
+                const st = l.studentId ? appData.students.find(x => x.id === l.studentId) : null;
+                const isExport = l.actionType === 'export';
+                return `
+                    <tr class="hover:bg-slate-50">
+                        <td class="py-3 px-4 whitespace-nowrap">
+                            <p class="font-mono text-xs text-slate-600">${escapeHTML(l.logDate)}</p>
+                            <div class="mt-0.5">${getBranchBadgeHTML(l.branchId)}</div>
+                        </td>
+                        <td class="py-3 px-4">
+                            <span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${isExport ? 'bg-emerald-50 text-emerald-700' : 'bg-indigo-50 text-indigo-700'}">
+                                ${isExport ? 'Xuất cho HV' : 'Nhập kho'}
+                            </span>
+                        </td>
+                        <td class="py-3 px-4 font-semibold text-slate-800">${bk ? escapeHTML(bk.title) : 'Đầu sách đã xóa'}</td>
+                        <td class="py-3 px-4 text-xs text-slate-600">
+                            ${st ? `<p class="font-semibold text-slate-800">${escapeHTML(st.name)} (${escapeHTML(getStudentClassName(st))})</p>` : ''}
+                            <p>${escapeHTML(l.note || (isExport ? l.paymentMethod : 'Nhập bổ sung tồn kho'))}</p>
+                        </td>
+                        <td class="py-3 px-4 text-center font-bold ${isExport ? 'text-rose-600' : 'text-emerald-600'}">${isExport ? '-' : '+'}${l.quantity}</td>
+                        <td class="py-3 px-4 text-right font-bold text-slate-900 whitespace-nowrap">${formatVND(l.totalAmount)}</td>
+                        <td class="py-3 px-4 text-right">
+                            ${isDir ? `<button type="button" onclick="deleteBookLog('${l.id}')" title="Xóa lịch sử (Chỉ Giám đốc)" class="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50"><i class="fa-regular fa-trash-can"></i></button>` : '<span class="text-slate-300 text-xs">—</span>'}
+                        </td>
+                    </tr>
+                `;
+            }).join('') : `<tr><td colspan="7" class="py-8 text-center text-slate-400">Chưa có lịch sử nhập/xuất sách trong kỳ.</td></tr>`;
+        }
+
+        // --- B. RENDER CHI TIỀN CƠ SỞ ---
+        const expList = filterByMonth(filterByBranch(appData.expenses, true), 'date');
+        const totalExp = expList.reduce((s, e) => s + Number(e.amount), 0);
+
+        const elExpTotal = document.getElementById('branch-exp-total');
+        if (elExpTotal) elExpTotal.textContent = formatVND(totalExp);
+        const elExpPeriod = document.getElementById('branch-exp-period');
+        if (elExpPeriod) elExpPeriod.textContent = `Kỳ: ${getActiveMonthLabel()}`;
+        const elExpCount = document.getElementById('branch-exp-count');
+        if (elExpCount) elExpCount.textContent = expList.length;
+
+        const expBody = document.getElementById('branch-expenses-table-body');
+        if (expBody) {
+            expBody.innerHTML = expList.length ? expList.map(ex => `
+                <tr class="hover:bg-slate-50">
+                    <td class="py-3.5 px-4 whitespace-nowrap">
+                        <p class="font-mono text-xs text-slate-600">${escapeHTML(ex.date)}</p>
+                        <div class="mt-1">${getBranchBadgeHTML(ex.branchId)}</div>
+                    </td>
+                    <td class="py-3.5 px-4">
+                        <span class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200">${escapeHTML(ex.category)}</span>
+                    </td>
+                    <td class="py-3.5 px-4 text-slate-700 font-medium">${escapeHTML(ex.desc)}</td>
+                    <td class="py-3.5 px-4 text-right font-bold text-rose-600 whitespace-nowrap">${formatVND(ex.amount)}</td>
+                    <td class="py-3.5 px-4 text-right">
+                        ${isDir ? `<button type="button" onclick="deleteExpense('${ex.id}')" title="Xóa (Chỉ Giám đốc)" class="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50"><i class="fa-regular fa-trash-can"></i></button>` : '<span class="text-xs text-slate-400">Đã ghi nhận</span>'}
+                    </td>
+                </tr>
+            `).join('') : `<tr><td colspan="5" class="py-10 text-center text-slate-400">Chưa có khoản chi nào trong kỳ.</td></tr>`;
+        }
+    };
+
+    // ==========================================
+    // 6. THAO TÁC SÁCH VỞ & CHI TIỀN CƠ SỞ
+    // ==========================================
+    window.openBranchExpenseModal = function () {
+        const sel = document.getElementById('exp-branch');
+        const isDir = currentRole === 'director';
+        if (isDir) {
+            sel.innerHTML = `<option value="ALL">Dùng chung (Cả 2 CN)</option>` +
+                appData.branches.map(b => `<option value="${b.id}">${escapeHTML(b.shortName)}</option>`).join('');
+            if (activeBranchId !== 'ALL') sel.value = activeBranchId;
+        } else {
+            const myBranches = appData.branches.filter(b => b.id === userBranchId);
+            sel.innerHTML = myBranches.map(b => `<option value="${b.id}">${escapeHTML(b.shortName)}</option>`).join('');
+        }
+        document.getElementById('form-expense').reset();
+        document.getElementById('exp-date').value = getTodayISO();
+        if (isDir && activeBranchId !== 'ALL') sel.value = activeBranchId;
+        unlockDecimalAndOddAmounts();
+        openModal('modal-expense');
+    };
+
+    window.openBookModal = function (editId = null) {
+        if (booksTableMissing) {
+            showToast('Vui lòng chạy file sql_bo_sung_sach_va_chi_tien.sql trên Supabase trước', 'error');
+            return;
+        }
+        const brSel = document.getElementById('bk-branch');
+        const allowed = currentRole === 'director'
+            ? appData.branches
+            : appData.branches.filter(b => b.id === userBranchId);
+        brSel.innerHTML = allowed.map(b => `<option value="${b.id}">${escapeHTML(b.shortName)}</option>`).join('');
+
+        if (editId) {
+            const b = booksData.find(x => x.id === editId);
+            if (!b) return;
+            document.getElementById('modal-book-title').textContent = 'Cập nhật đầu sách';
+            document.getElementById('bk-edit-id').value = b.id;
+            brSel.value = b.branchId;
+            document.getElementById('bk-title').value = b.title;
+            document.getElementById('bk-program').value = b.program;
+            document.getElementById('bk-price').value = b.unitPrice;
+            document.getElementById('bk-stock').value = b.stock;
+            document.getElementById('bk-note').value = b.note;
+        } else {
+            document.getElementById('modal-book-title').textContent = 'Thêm đầu sách / giáo trình';
+            document.getElementById('form-book').reset();
+            document.getElementById('bk-edit-id').value = '';
+            document.getElementById('bk-stock').value = 10;
+            if (activeBranchId !== 'ALL') brSel.value = activeBranchId;
+        }
+        openModal('modal-book');
+    };
+
+    window.handleSaveBook = async function (e) {
+        e.preventDefault();
+        await withSubmitLock(e.target, async () => {
+            const editId = document.getElementById('bk-edit-id').value;
+            const payload = {
+                branch_id: document.getElementById('bk-branch').value,
+                title: document.getElementById('bk-title').value.trim(),
+                program: document.getElementById('bk-program').value.trim() || 'Tiếng Anh Trẻ em',
+                unit_price: Number(document.getElementById('bk-price').value) || 0,
+                stock: Math.max(0, Number(document.getElementById('bk-stock').value) || 0),
+                note: document.getElementById('bk-note').value.trim(),
+                updated_at: new Date().toISOString()
+            };
+
+            if (editId) {
+                const { error } = await sb.from('ic_books').update(payload).eq('id', editId);
+                if (error) { showToast('Lỗi cập nhật sách: ' + error.message, 'error'); return; }
+                await logActivity('Sách vở', `Cập nhật đầu sách: ${payload.title} (Tồn: ${payload.stock})`, payload.branch_id);
+                showToast('Đã cập nhật thông tin đầu sách');
+            } else {
+                const code = generateShortCode('BK');
+                const { error } = await sb.from('ic_books').insert({ code, ...payload });
+                if (error) { showToast('Lỗi thêm đầu sách: ' + error.message, 'error'); return; }
+                await logActivity('Sách vở', `Thêm đầu sách mới: ${payload.title} (SL: ${payload.stock})`, payload.branch_id);
+                showToast('Đã thêm đầu sách mới');
+            }
+            closeModal('modal-book');
+            await syncAllFromCloud(true);
+        });
+    };
+
+    window.deleteBook = function (id) {
+        if (currentRole !== 'director') {
+            showToast('Chỉ Giám đốc mới có quyền xóa đầu sách', 'error');
+            return;
+        }
+        const b = booksData.find(x => x.id === id);
+        showConfirm('Xóa đầu sách?', 'Đầu sách và lịch sử nhập/xuất của đầu sách này sẽ bị xóa.', async () => {
+            const { error } = await sb.from('ic_books').delete().eq('id', id);
+            if (error) { showToast('Lỗi xóa đầu sách: ' + error.message, 'error'); return; }
+            if (b) await logActivity('Sách vở', `Xóa đầu sách: ${b.title}`, b.branchId);
+            await syncAllFromCloud(true);
+            showToast('Đã xóa đầu sách', 'info');
+        });
+    };
+
+    window.deleteBookLog = function (id) {
+        if (currentRole !== 'director') return;
+        showConfirm('Xóa dòng lịch sử sách?', 'Chỉ xóa dòng lịch sử, không tự hoàn lại tồn kho.', async () => {
+            const { error } = await sb.from('ic_book_logs').delete().eq('id', id);
+            if (error) { showToast('Lỗi xóa lịch sử: ' + error.message, 'error'); return; }
+            await syncAllFromCloud(true);
+            showToast('Đã xóa dòng lịch sử', 'info');
+        });
+    };
+
+    window.openIssueBookModal = function (bookId = null, actionType = 'export') {
+        const scopedBooks = filterByBranch(booksData);
+        if (!scopedBooks.length) {
+            showToast('Chưa có đầu sách nào trong kho. Hãy bấm "+ Thêm đầu sách" trước!', 'info');
+            return;
+        }
+        const bkSel = document.getElementById('ib-book-id');
+        bkSel.innerHTML = scopedBooks.map(b => `<option value="${b.id}">[${escapeHTML(getBranch(b.branchId).shortName)}] ${escapeHTML(b.title)} (Tồn: ${b.stock})</option>`).join('');
+        if (bookId) bkSel.value = bookId;
+
+        const stSel = document.getElementById('ib-student-id');
+        const scopedStudents = filterByBranch(appData.students);
+        stSel.innerHTML = `<option value="">-- Chọn học viên --</option>` +
+            scopedStudents.map(s => `<option value="${s.id}">[${escapeHTML(getBranch(s.branchId).shortName)}] ${escapeHTML(s.name)} - ${escapeHTML(getStudentClassName(s))}</option>`).join('');
+
+        document.getElementById('ib-action-type').value = actionType;
+        const isExport = actionType === 'export';
+        document.getElementById('modal-issue-title').textContent = isExport ? 'Xuất sách cho học viên' : 'Nhập thêm sách vào kho';
+        document.getElementById('ib-student-wrap').classList.toggle('hidden', !isExport);
+        document.getElementById('ib-invoice-options').classList.toggle('hidden', !isExport);
+        document.getElementById('ib-student-id').required = isExport;
+        document.getElementById('ib-submit-btn').textContent = isExport ? 'Xác nhận xuất sách' : 'Xác nhận nhập kho';
+        document.getElementById('ib-qty').value = isExport ? 1 : 10;
+        document.getElementById('ib-date').value = getTodayISO();
+        document.getElementById('ib-note').value = '';
+
+        onIssueBookSelectChange();
+        openModal('modal-issue-book');
+    };
+
+    window.onIssueBookSelectChange = function () {
+        const bookId = document.getElementById('ib-book-id').value;
+        const bk = booksData.find(x => x.id === bookId);
+        if (bk) {
+            document.getElementById('ib-price').value = bk.unitPrice;
+        }
+        updateIssueBookTotal();
+    };
+
+    window.updateIssueBookTotal = function () {
+        const qty = Number(document.getElementById('ib-qty').value) || 0;
+        const price = Number(document.getElementById('ib-price').value) || 0;
+        document.getElementById('ib-total-preview').textContent = formatVND(qty * price);
+    };
+
+    window.handleSaveBookTransaction = async function (e) {
+        e.preventDefault();
+        await withSubmitLock(e.target, async () => {
+            const action_type = document.getElementById('ib-action-type').value;
+            const book_id = document.getElementById('ib-book-id').value;
+            const bk = booksData.find(x => x.id === book_id);
+            if (!bk) return;
+
+            const quantity = Math.max(1, Number(document.getElementById('ib-qty').value) || 1);
+            const unit_price = Number(document.getElementById('ib-price').value) || 0;
+            const total_amount = quantity * unit_price;
+            const log_date = document.getElementById('ib-date').value || getTodayISO();
+            const note = document.getElementById('ib-note').value.trim();
+            const isExport = action_type === 'export';
+
+            if (isExport && bk.stock < quantity) {
+                showToast(`Tồn kho chỉ còn ${bk.stock} cuốn, không đủ xuất ${quantity} cuốn!`, 'error');
+                return;
+            }
+
+            const student_id = isExport ? (document.getElementById('ib-student-id').value || null) : null;
+            const payment_method = isExport ? (document.getElementById('ib-pay-method').value || 'Tiền mặt') : 'Nhập kho';
+            const payStatus = isExport ? (document.getElementById('ib-pay-status').value || 'Đã đóng') : null;
+            const createInv = isExport && document.getElementById('ib-create-invoice').checked;
+
+            // 1. Lưu lịch sử nhập/xuất sách
+            const { error: logErr } = await sb.from('ic_book_logs').insert({
+                branch_id: bk.branchId,
+                book_id,
+                student_id,
+                action_type,
+                quantity,
+                unit_price,
+                total_amount,
+                payment_method,
+                note,
+                log_date,
+                created_by: currentUser.id
+            });
+            if (logErr) { showToast('Lỗi ghi lịch sử sách: ' + logErr.message, 'error'); return; }
+
+            // 2. Cập nhật tồn kho
+            const newStock = isExport ? Math.max(0, bk.stock - quantity) : (bk.stock + quantity);
+            await sb.from('ic_books').update({ stock: newStock, updated_at: new Date().toISOString() }).eq('id', book_id);
+
+            // 3. Tự động tạo phiếu thu tiền sách nếu có tick chọn
+            const st = student_id ? appData.students.find(x => x.id === student_id) : null;
+            if (isExport && createInv && student_id && total_amount > 0) {
+                const invCode = generateShortCode('PT');
+                const { error: invErr } = await sb.from('ic_invoices').insert({
+                    code: invCode,
+                    branch_id: bk.branchId,
+                    student_id,
+                    description: `Tiền sách: ${bk.title} (SL: ${quantity})`,
+                    amount: total_amount,
+                    due_date: log_date,
+                    paid_date: payStatus === 'Đã đóng' ? log_date : null,
+                    method: payment_method,
+                    status: payStatus,
+                    created_by: currentUser.id
+                });
+                if (!invErr) {
+                    await syncStudentTuitionStatusCloud(student_id);
+                    if (payStatus === 'Đã đóng') {
+                        await logActivity('Thu học phí', `Thu tiền sách ${formatVND(total_amount)} bằng ${payment_method} (${invCode} - ${st ? st.name : ''})`, bk.branchId);
+                    }
+                }
+            }
+
+            await logActivity(
+                'Sách vở',
+                isExport
+                    ? `Xuất ${quantity} cuốn "${bk.title}" cho ${st ? st.name : 'học viên'} (${formatVND(total_amount)})`
+                    : `Nhập thêm ${quantity} cuốn "${bk.title}" vào kho`,
+                bk.branchId
+            );
+
+            closeModal('modal-issue-book');
+            await syncAllFromCloud(true);
+            showToast(isExport ? `Đã xuất ${quantity} cuốn "${bk.title}"` : `Đã nhập thêm ${quantity} cuốn vào kho`);
+        });
+    };
+
+    // ==========================================
+    // 7. XUẤT EXCEL SÁCH VỞ & CHI TIỀN
+    // ==========================================
+    window.exportBooksExcel = function () {
+        if (typeof window.XLSX === 'undefined') {
+            showToast('Chưa có thư viện XLSX (hãy chắc chắn đã giữ đoạn addon Excel phía trên).', 'error');
+            return;
+        }
+        const scopedBooks = filterByBranch(booksData);
+        const scopedLogs = filterByMonth(filterByBranch(bookLogsData), 'logDate');
+        const wb = XLSX.utils.book_new();
+
+        const sheetBooks = scopedBooks.map((b, i) => ({
+            'STT': i + 1,
+            'Mã sách': b.code,
+            'Chi nhánh': getBranch(b.branchId).shortName,
+            'Tên sách': b.title,
+            'Chương trình': b.program,
+            'Đơn giá (VNĐ)': b.unitPrice,
+            'Tồn kho': b.stock,
+            'Ghi chú': b.note
+        }));
+        const sheetLogs = scopedLogs.map((l, i) => {
+            const bk = booksData.find(x => x.id === l.bookId);
+            const st = l.studentId ? appData.students.find(x => x.id === l.studentId) : null;
+            return {
+                'STT': i + 1,
+                'Ngày': l.logDate,
+                'Chi nhánh': getBranch(l.branchId).shortName,
+                'Loại': l.actionType === 'export' ? 'Xuất cho HV' : 'Nhập kho',
+                'Tên sách': bk ? bk.title : '',
+                'Học viên': st ? st.name : '',
+                'Số lượng': l.quantity,
+                'Đơn giá (VNĐ)': l.unitPrice,
+                'Thành tiền (VNĐ)': l.totalAmount,
+                'Hình thức': l.paymentMethod,
+                'Ghi chú': l.note
+            };
+        });
+
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sheetBooks.length ? sheetBooks : [{ 'Thông báo': 'Trống' }]), 'Ton_Kho_Sach');
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sheetLogs.length ? sheetLogs : [{ 'Thông báo': 'Trống' }]), 'Lich_Su_Sach');
+        XLSX.writeFile(wb, `ICDalat_SachVo_${activeMonth || 'TatCa'}.xlsx`);
+        showToast('Đã xuất file Excel Quản lý Sách vở!');
+    };
+
+    window.exportBranchExpensesExcel = function () {
+        if (typeof window.XLSX === 'undefined') {
+            showToast('Chưa có thư viện XLSX.', 'error');
+            return;
+        }
+        const expList = filterByMonth(filterByBranch(appData.expenses, true), 'date');
+        if (!expList.length) {
+            showToast('Không có khoản chi nào trong kỳ để xuất Excel', 'info');
+            return;
+        }
+        const rows = expList.map((e, i) => ({
+            'STT': i + 1,
+            'Ngày chi': e.date,
+            'Chi nhánh': e.branchId === 'ALL' ? 'Dùng chung' : getBranch(e.branchId).shortName,
+            'Hạng mục': e.category,
+            'Mô tả chi tiết': e.desc,
+            'Số tiền (VNĐ)': Number(e.amount) || 0
+        }));
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), 'Chi_Tien_Co_So');
+        XLSX.writeFile(wb, `ICDalat_ChiTien_${activeMonth || 'TatCa'}.xlsx`);
+        showToast('Đã xuất file Excel Chi tiền cơ sở!');
+    };
+
+    // ==========================================
+    // 8. MÓC NỐI (HOOK) VÀO HỆ THỐNG GỐC
+    // ==========================================
+    if (typeof window.renderCurrentTab === 'function') {
+        const origRenderTab = window.renderCurrentTab;
+        window.renderCurrentTab = function () {
+            if (currentTab === 'books_expenses') {
+                renderBooksAndExpensesTab();
+            } else {
+                origRenderTab();
+            }
+        };
+    }
+
+    if (typeof window.switchTab === 'function') {
+        const origSwitchTab = window.switchTab;
+        window.switchTab = function (tabId) {
+            origSwitchTab(tabId);
+            if (tabId === 'books_expenses') {
+                document.getElementById('page-title').textContent = 'Quản lý Sách vở & Chi tiền cơ sở';
+            }
+        };
+    }
+
+    if (typeof window.syncAllFromCloud === 'function') {
+        const origSync = window.syncAllFromCloud;
+        window.syncAllFromCloud = async function (silent = true) {
+            await origSync(silent);
+            await syncBooksAndBranchExpenses();
+            if (currentTab === 'books_expenses') {
+                renderBooksAndExpensesTab();
+            }
+        };
+    }
+
+    function bootAddonV2() {
+        injectBooksExpensesUI();
+        unlockDecimalAndOddAmounts();
+        stepObserver.observe(document.body, { childList: true, subtree: true });
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', bootAddonV2);
+    } else {
+        bootAddonV2();
+    }
+})();
 </script>
 </body>
 </html>
