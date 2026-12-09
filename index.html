@@ -5384,6 +5384,166 @@
         bootAddonV3();
     }
 })();
+</script><!-- =========================================================================
+     IC DALAT ADD-ON V4: CỔNG ĐĂNG NHẬP GIÁO VIÊN (TEACHER PORTAL)
+     - Giáo viên đăng nhập sẽ vào thẳng mục "Điểm danh & Nhận xét"
+     - Chỉ thấy 2 mục: "Điểm danh & Nhận xét" và "Lớp học & Lịch học" (chế độ chỉ xem)
+     - Tự động ẩn toàn bộ Tài chính, Học phí, Chi tiền, Sách vở, CRM & Bảng lương
+     Hướng dẫn: Copy toàn bộ đoạn này dán ngay phía trên thẻ </body> ở cuối file index.html
+     ========================================================================= -->
+
+<script>
+(function initIcDalatTeacherPortal() {
+    const TEACHER_ALLOWED_TABS = ['attendance', 'classes'];
+
+    function applyTeacherRoleRestrictions() {
+        const isTeacher = currentRole === 'teacher';
+        const avatar = document.getElementById('sidebar-role-avatar');
+        const roleName = document.getElementById('sidebar-role-name');
+
+        // 1. Cập nhật huy hiệu Giáo viên trên thanh bên trái
+        if (isTeacher) {
+            if (avatar) {
+                avatar.className = 'w-9 h-9 rounded-full bg-teal-100 text-teal-700 font-bold flex items-center justify-center text-sm shrink-0';
+                avatar.textContent = 'GV';
+            }
+            if (roleName) {
+                roleName.textContent = (currentProfile && currentProfile.full_name) || 'Giáo viên IC Dalat';
+            }
+        }
+
+        // 2. Ẩn/hiện các mục menu Sidebar theo vai trò
+        document.querySelectorAll('#sidebar nav .nav-item').forEach(btn => {
+            const tab = btn.dataset.tab;
+            if (isTeacher) {
+                btn.classList.toggle('hidden', !TEACHER_ALLOWED_TABS.includes(tab));
+            } else if (tab !== 'director') {
+                btn.classList.remove('hidden');
+            }
+        });
+
+        // 3. Ẩn nút "+ Thêm học viên", bộ lọc tháng & nút Tạo lớp đối với Giáo viên
+        const topAddStudentBtn = document.querySelector('header button[onclick="openStudentModal()"]');
+        if (topAddStudentBtn) topAddStudentBtn.classList.toggle('hidden', isTeacher);
+
+        const monthFilterWrap = document.getElementById('global-month-filter')?.parentElement;
+        if (monthFilterWrap) monthFilterWrap.classList.toggle('hidden', isTeacher);
+
+        const createClassBtn = document.querySelector('#tab-classes button[onclick="openClassModal()"]');
+        if (createClassBtn) createClassBtn.classList.toggle('hidden', isTeacher);
+
+        // Chặn mở Cài đặt chi nhánh từ badge sidebar nếu là Giáo viên
+        const sidebarBranchBtn = document.querySelector('#sidebar button[onclick="openBranchSettingsModal()"]');
+        if (sidebarBranchBtn) {
+            sidebarBranchBtn.classList.toggle('pointer-events-none', isTeacher);
+        }
+
+        // 4. Đảm bảo Giáo viên không đứng ở các tab bị cấm
+        if (isTeacher && !TEACHER_ALLOWED_TABS.includes(currentTab)) {
+            window.switchTab('attendance');
+        }
+    }
+
+    // Ẩn nút Sửa / Xóa lớp trên màn hình Lớp học khi Giáo viên đang xem
+    function stripClassEditButtonsForTeacher() {
+        if (currentRole !== 'teacher') return;
+        document.querySelectorAll('#tab-classes button[onclick^="openClassModal"], #tab-classes button[onclick^="deleteClass"]').forEach(btn => {
+            btn.classList.add('hidden');
+        });
+    }
+
+    // Gắn nhãn "Giáo viên" chuẩn khi ghi Nhật ký hoạt động (Audit Log)
+    if (typeof window.logActivity === 'function') {
+        const origLogActivity = window.logActivity;
+        window.logActivity = async function (action, detail, branchId = activeBranchId) {
+            if (currentRole === 'teacher' && currentUser) {
+                const validBranchId = (!branchId || branchId === 'ALL') ? null : branchId;
+                await sb.from('ic_audit_logs').insert({
+                    user_id: currentUser.id,
+                    role_label: 'Giáo viên',
+                    branch_id: validBranchId,
+                    action,
+                    detail
+                });
+                return;
+            }
+            return origLogActivity(action, detail, branchId);
+        };
+    }
+
+    // Hook applyRoleUI
+    if (typeof window.applyRoleUI === 'function') {
+        const origApplyRoleUI = window.applyRoleUI;
+        window.applyRoleUI = function () {
+            origApplyRoleUI();
+            applyTeacherRoleRestrictions();
+        };
+    }
+
+    // Hook switchTab để chặn Giáo viên chuyển sang tab không được phép
+    if (typeof window.switchTab === 'function') {
+        const origSwitchTab = window.switchTab;
+        window.switchTab = function (tabId) {
+            if (currentRole === 'teacher' && !TEACHER_ALLOWED_TABS.includes(tabId)) {
+                return origSwitchTab('attendance');
+            }
+            origSwitchTab(tabId);
+            if (currentRole === 'teacher') {
+                if (tabId === 'classes') {
+                    document.getElementById('page-title').textContent = 'Lịch dạy & Lớp học của tôi';
+                    stripClassEditButtonsForTeacher();
+                } else if (tabId === 'attendance') {
+                    document.getElementById('page-title').textContent = 'Điểm danh & Nhận xét học viên';
+                }
+            }
+        };
+    }
+
+    // Hook renderClasses để luôn ẩn nút Sửa/Xóa lớp với Giáo viên
+    if (typeof window.renderClasses === 'function') {
+        const origRenderClasses = window.renderClasses;
+        window.renderClasses = function () {
+            origRenderClasses();
+            stripClassEditButtonsForTeacher();
+        };
+    }
+
+    // Hook populateGlobalBranchSwitcher để hiển thị đẹp cho Giáo viên liên cơ sở
+    if (typeof window.populateGlobalBranchSwitcher === 'function') {
+        const origPopBranch = window.populateGlobalBranchSwitcher;
+        window.populateGlobalBranchSwitcher = function () {
+            origPopBranch();
+            if (currentRole === 'teacher') {
+                const sw = document.getElementById('global-branch-switcher');
+                const label = document.getElementById('sidebar-branch-label');
+                // Giáo viên dạy liên cơ sở (branch_id = null) vẫn xem được đủ các lớp mình dạy ở cả 2 cơ sở
+                if (!userBranchId) {
+                    activeBranchId = 'ALL';
+                    if (sw) {
+                        sw.innerHTML = `<option value="ALL">Lớp phụ trách</option>`;
+                        sw.value = 'ALL';
+                        sw.disabled = true;
+                    }
+                    if (label) label.textContent = 'Các lớp tôi phụ trách';
+                }
+            }
+        };
+    }
+
+    // Hook saveAttendance để ghi thêm Audit Log khi Giáo viên điểm danh
+    if (typeof window.saveAttendance === 'function') {
+        const origSaveAtt = window.saveAttendance;
+        window.saveAttendance = async function () {
+            const classId = document.getElementById('attendance-class-select')?.value;
+            const date = document.getElementById('attendance-date-select')?.value || getTodayISO();
+            const cl = appData.classes.find(c => c.id === classId);
+            await origSaveAtt();
+            if (currentRole === 'teacher' && cl) {
+                await logActivity('Điểm danh', `Lưu điểm danh & nhận xét lớp ${cl.name} ngày ${date}`, cl.branchId);
+            }
+        };
+    }
+})();
 </script>
 </body>
 </html>
