@@ -5544,6 +5544,516 @@
         };
     }
 })();
+</script><!-- =========================================================================
+     IC DALAT ADD-ON V5: GÓI GIÁO VIÊN SIÊU TỐC (TIẾT KIỆM THỜI GIAN)
+     1. Thanh thống kê nhanh Số buổi & Tổng giờ dạy trong tháng
+     2. Ghi Bài học hôm nay + BTVN (tự nhắc bài buổi trước + chip chọn nhanh)
+     3. Điểm danh siêu tốc: Nút "Tất cả Có mặt" + Chip nhận xét 1 chạm
+     4. Nút "Copy gửi Zalo" tạo báo cáo chuẩn gửi nhóm phụ huynh trong 1 chạm
+     5. Tự động cộng +1 buổi đã học cho lớp khi lưu điểm danh ngày mới
+     Hướng dẫn: Copy toàn bộ đoạn này dán ngay phía trên thẻ </body> ở cuối file index.html
+     ========================================================================= -->
+
+<script>
+(function initIcDalatTeacherFastTrack() {
+    let lessonLogsData = []; // [{ id, branchId, classId, teacherId, lessonDate, topic, homework, hours }]
+    let lessonLogsMissing = false;
+
+    const QUICK_HOMEWORK_CHIPS = [
+        'Làm Workbook',
+        'Học từ vựng mới',
+        'Luyện đọc / Quay video',
+        'Ôn tập kiểm tra',
+        'Không có BTVN'
+    ];
+
+    const QUICK_COMMENT_CHIPS = [
+        'Học tốt, tập trung',
+        'Tích cực phát biểu',
+        'Phát âm tốt',
+        'Hoàn thành bài nhanh',
+        'Cần tập trung hơn',
+        'Chưa làm BTVN'
+    ];
+
+    // ==========================================
+    // 1. ĐỒNG BỘ NHẬT KÝ BUỔI HỌC TỪ SUPABASE
+    // ==========================================
+    async function syncLessonLogsFromCloud() {
+        if (!currentUser) return;
+        try {
+            const { data, error } = await sb
+                .from('ic_lesson_logs')
+                .select('*')
+                .order('lesson_date', { ascending: false })
+                .limit(300);
+
+            if (error && String(error.code) === '42P01') {
+                lessonLogsMissing = true;
+                lessonLogsData = [];
+            } else if (!error) {
+                lessonLogsMissing = false;
+                lessonLogsData = (data || []).map(r => ({
+                    id: r.id,
+                    branchId: r.branch_id,
+                    classId: r.class_id,
+                    teacherId: r.teacher_id,
+                    lessonDate: r.lesson_date,
+                    topic: r.topic || '',
+                    homework: r.homework || '',
+                    hours: Number(r.hours) || 1.5
+                }));
+            }
+        } catch (err) {
+            console.error('Sync lesson logs error:', err);
+        }
+    }
+
+    // ==========================================
+    // 2. CHÈN GIAO DIỆN GỌN NHẸ VÀO TAB ĐIỂM DANH
+    // ==========================================
+    function injectFastTrackUI() {
+        const attTab = document.getElementById('tab-attendance');
+        if (!attTab) return;
+
+        // 2.1. Thanh thống kê nhanh số buổi & giờ dạy tháng này (đầu tab Điểm danh)
+        if (!document.getElementById('gv-monthly-summary-bar')) {
+            const bar = document.createElement('div');
+            bar.id = 'gv-monthly-summary-bar';
+            bar.className = 'bg-gradient-to-r from-indigo-600 to-teal-600 text-white px-5 py-3.5 rounded-2xl shadow-xs flex flex-wrap items-center justify-between gap-3';
+            bar.innerHTML = `
+                <div class="flex items-center gap-3">
+                    <div class="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+                        <i class="fa-solid fa-chalkboard-user text-base"></i>
+                    </div>
+                    <div>
+                        <p id="gv-sum-title" class="text-xs text-indigo-100 font-medium">Thống kê giảng dạy tháng hiện tại</p>
+                        <p id="gv-sum-stats" class="text-sm sm:text-base font-bold">0 buổi • 0 giờ dạy</p>
+                    </div>
+                </div>
+                <div class="flex items-center gap-2 text-xs">
+                    <span id="gv-sum-class-progress" class="px-3 py-1 rounded-xl bg-white/15 font-semibold">Tiến độ lớp: —</span>
+                </div>
+            `;
+            attTab.insertBefore(bar, attTab.firstChild);
+        }
+
+        // 2.2. Nút "Copy gửi Zalo" ngay cạnh nút "Lưu điểm danh"
+        const saveBtn = document.getElementById('btn-save-attendance');
+        if (saveBtn && !document.getElementById('btn-copy-zalo-report')) {
+            const btnWrap = document.createElement('div');
+            btnWrap.className = 'flex flex-wrap items-center gap-2';
+            saveBtn.parentNode.insertBefore(btnWrap, saveBtn);
+
+            const zaloBtn = document.createElement('button');
+            zaloBtn.id = 'btn-copy-zalo-report';
+            zaloBtn.type = 'button';
+            zaloBtn.onclick = window.copyZaloLessonReport;
+            zaloBtn.className = 'inline-flex items-center justify-center gap-2 bg-sky-600 hover:bg-sky-700 text-white text-sm font-semibold px-4 py-2.5 rounded-xl shadow-xs transition-all';
+            zaloBtn.innerHTML = '<i class="fa-solid fa-paper-plane"></i><span>Copy gửi Zalo</span>';
+
+            btnWrap.appendChild(zaloBtn);
+            btnWrap.appendChild(saveBtn);
+        }
+
+        // 2.3. Khung Nhật ký bài giảng (Bài học hôm nay + BTVN + Số giờ dạy) nằm giữa thanh chọn lớp và danh sách HV
+        const listCard = document.getElementById('attendance-list-container')?.closest('.bg-white');
+        if (listCard && !document.getElementById('lesson-log-card')) {
+            const card = document.createElement('div');
+            card.id = 'lesson-log-card';
+            card.className = 'bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/80 shadow-xs space-y-3';
+            card.innerHTML = `
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex items-center gap-2">
+                        <i class="fa-solid fa-book-open-reader text-indigo-600"></i>
+                        <h3 class="font-bold text-slate-900 text-sm">Nội dung buổi học & BTVN</h3>
+                        <span class="text-[11px] text-slate-400 hidden sm:inline">(tự động đưa vào báo cáo Zalo)</span>
+                    </div>
+                    <div class="flex items-center gap-1.5 text-xs">
+                        <span class="text-slate-500 font-medium">Giờ dạy:</span>
+                        <button type="button" onclick="setLessonHoursQuick(1)" data-hr-chip="1" class="lesson-hr-chip px-2 py-1 rounded-lg border border-slate-200 text-slate-600 font-semibold hover:bg-indigo-50">1h</button>
+                        <button type="button" onclick="setLessonHoursQuick(1.5)" data-hr-chip="1.5" class="lesson-hr-chip px-2 py-1 rounded-lg border border-indigo-600 bg-indigo-600 text-white font-semibold">1.5h</button>
+                        <button type="button" onclick="setLessonHoursQuick(2)" data-hr-chip="2" class="lesson-hr-chip px-2 py-1 rounded-lg border border-slate-200 text-slate-600 font-semibold hover:bg-indigo-50">2h</button>
+                        <input type="number" id="lesson-hours-input" step="0.25" min="0.5" max="8" value="1.5" oninput="syncHourChipHighlight()" class="w-16 px-2 py-1 text-center text-xs font-bold border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-500">
+                    </div>
+                </div>
+
+                <!-- Nhắc bài buổi trước để GV dạy nhiều lớp không bị quên -->
+                <div id="lesson-prev-hint" class="hidden px-3 py-2 rounded-xl bg-slate-50 border border-slate-200/70 text-xs text-slate-600 flex items-center justify-between gap-2">
+                    <span id="lesson-prev-text" class="truncate"></span>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div>
+                        <label class="block text-[11px] font-semibold text-slate-500 mb-1">Bài học hôm nay</label>
+                        <input type="text" id="lesson-topic-input" placeholder="VD: Unit 4 - Past Simple (Trang 32-35)..." class="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-indigo-500">
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-semibold text-slate-500 mb-1">Bài tập về nhà (BTVN)</label>
+                        <input type="text" id="lesson-homework-input" placeholder="VD: Workbook trang 24-25, học 10 từ mới..." class="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-indigo-500">
+                        <div class="flex flex-wrap gap-1 mt-1.5">
+                            ${QUICK_HOMEWORK_CHIPS.map(txt => `<button type="button" onclick="appendQuickHomework('${txt}')" class="px-2 py-0.5 text-[10px] font-medium rounded-md bg-slate-100 text-slate-600 hover:bg-indigo-50 hover:text-indigo-700 transition-colors">+ ${txt}</button>`).join('')}
+                        </div>
+                    </div>
+                </div>
+            `;
+            listCard.parentNode.insertBefore(card, listCard);
+        }
+
+        // 2.4. Thêm nút "Tất cả Có mặt" ngay trên thanh tiêu đề danh sách điểm danh
+        const badgesWrap = document.getElementById('attendance-summary-badges');
+        if (badgesWrap && !document.getElementById('btn-mark-all-present')) {
+            const markAllBtn = document.createElement('button');
+            markAllBtn.id = 'btn-mark-all-present';
+            markAllBtn.type = 'button';
+            markAllBtn.onclick = window.markAllStudentsPresent;
+            markAllBtn.className = 'inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-semibold transition-all';
+            markAllBtn.innerHTML = '<i class="fa-solid fa-check-double"></i> Tất cả Có mặt';
+            badgesWrap.parentNode.insertBefore(markAllBtn, badgesWrap);
+        }
+    }
+
+    // ==========================================
+    // 3. CÁC HÀM TIỆN ÍCH 1 CHẠM CHO GIÁO VIÊN
+    // ==========================================
+    window.setLessonHoursQuick = function (val) {
+        const inp = document.getElementById('lesson-hours-input');
+        if (inp) inp.value = val;
+        window.syncHourChipHighlight();
+    };
+
+    window.syncHourChipHighlight = function () {
+        const val = Number(document.getElementById('lesson-hours-input')?.value || 0);
+        document.querySelectorAll('.lesson-hr-chip').forEach(btn => {
+            const chipVal = Number(btn.dataset.hrChip);
+            const active = Math.abs(chipVal - val) < 0.01;
+            btn.className = active
+                ? 'lesson-hr-chip px-2 py-1 rounded-lg border border-indigo-600 bg-indigo-600 text-white font-semibold'
+                : 'lesson-hr-chip px-2 py-1 rounded-lg border border-slate-200 text-slate-600 font-semibold hover:bg-indigo-50';
+        });
+    };
+
+    window.appendQuickHomework = function (text) {
+        const inp = document.getElementById('lesson-homework-input');
+        if (!inp) return;
+        const cur = inp.value.trim();
+        if (text === 'Không có BTVN') {
+            inp.value = text;
+        } else if (!cur || cur === 'Không có BTVN') {
+            inp.value = text;
+        } else if (!cur.toLowerCase().includes(text.toLowerCase())) {
+            inp.value = `${cur}, ${text}`;
+        }
+        inp.focus();
+    };
+
+    window.markAllStudentsPresent = function () {
+        const classId = document.getElementById('attendance-class-select')?.value;
+        const date = document.getElementById('attendance-date-select')?.value || getTodayISO();
+        if (!classId) return;
+        const key = `${classId}_${date}`;
+        if (!appData.attendance[key]) appData.attendance[key] = {};
+
+        document.querySelectorAll('[data-student-row]').forEach(row => {
+            const sid = row.dataset.studentRow;
+            const noteEl = document.getElementById(`att-note-${sid}`);
+            appData.attendance[key][sid] = {
+                status: 'present',
+                note: noteEl ? noteEl.value : ''
+            };
+        });
+        renderAttendanceList();
+        showToast('Đã đánh dấu Có mặt toàn bộ lớp!', 'info');
+    };
+
+    window.appendQuickStudentComment = function (studentId, text) {
+        const inp = document.getElementById(`att-note-${studentId}`);
+        if (!inp) return;
+        const cur = inp.value.trim();
+        if (!cur) inp.value = text;
+        else if (!cur.toLowerCase().includes(text.toLowerCase())) inp.value = `${cur}; ${text}`;
+        if (typeof window.setAttNote === 'function') {
+            window.setAttNote(studentId, inp.value);
+        }
+        inp.focus();
+    };
+
+    // Gắn thanh chip nhận xét 1 chạm (chỉ hiện ra khi GV bấm vào ô nhận xét của bé đó -> siêu gọn trên điện thoại)
+    function attachQuickCommentChipsToRows() {
+        document.querySelectorAll('[data-student-row]').forEach(row => {
+            const sid = row.dataset.studentRow;
+            const noteInp = document.getElementById(`att-note-${sid}`);
+            if (!noteInp || noteInp.dataset.chipsBound === '1') return;
+            noteInp.dataset.chipsBound = '1';
+
+            const wrap = document.createElement('div');
+            wrap.className = 'flex-1 max-w-sm space-y-1.5';
+            noteInp.parentNode.insertBefore(wrap, noteInp);
+            noteInp.classList.remove('flex-1', 'max-w-sm');
+            noteInp.classList.add('w-full');
+            wrap.appendChild(noteInp);
+
+            const chipBar = document.createElement('div');
+            chipBar.id = `att-chips-${sid}`;
+            chipBar.className = 'hidden flex flex-wrap gap-1';
+            chipBar.innerHTML = QUICK_COMMENT_CHIPS.map(txt =>
+                `<button type="button" onmousedown="event.preventDefault(); appendQuickStudentComment('${sid}', '${txt}')" class="px-2 py-0.5 text-[10px] font-medium rounded-md bg-slate-100 text-slate-600 hover:bg-indigo-50 hover:text-indigo-700 transition-colors">${txt}</button>`
+            ).join('');
+            wrap.appendChild(chipBar);
+
+            noteInp.addEventListener('focus', () => {
+                document.querySelectorAll('[id^="att-chips-"]').forEach(el => el.classList.add('hidden'));
+                chipBar.classList.remove('hidden');
+            });
+            noteInp.addEventListener('blur', () => {
+                setTimeout(() => chipBar.classList.add('hidden'), 180);
+            });
+        });
+    }
+
+    // Điền dữ liệu Nhật ký buổi học & thanh thống kê tháng
+    function syncLessonLogFieldsForSelection() {
+        const classId = document.getElementById('attendance-class-select')?.value;
+        const date = document.getElementById('attendance-date-select')?.value || getTodayISO();
+        const cl = appData.classes.find(c => c.id === classId);
+
+        // 1. Cập nhật thanh thống kê tháng
+        const monthPrefix = (date || getTodayISO()).slice(0, 7);
+        const [mY, mM] = monthPrefix.split('-');
+        const teacherLogsThisMonth = lessonLogsData.filter(l => {
+            if (!String(l.lessonDate || '').startsWith(monthPrefix)) return false;
+            if (currentRole === 'teacher' && currentProfile?.teacher_id) {
+                return l.teacherId === currentProfile.teacher_id || appData.classes.some(c => c.id === l.classId);
+            }
+            return activeBranchId === 'ALL' || l.branchId === activeBranchId;
+        });
+        const totalSessions = teacherLogsThisMonth.length;
+        const totalHours = teacherLogsThisMonth.reduce((s, l) => s + (Number(l.hours) || 0), 0);
+
+        const titleEl = document.getElementById('gv-sum-title');
+        const statsEl = document.getElementById('gv-sum-stats');
+        const progEl = document.getElementById('gv-sum-class-progress');
+        if (titleEl) {
+            titleEl.textContent = currentRole === 'teacher'
+                ? `Thống kê giảng dạy của bạn (Tháng ${mM}/${mY})`
+                : `Tổng hợp buổi dạy đã ghi nhận (Tháng ${mM}/${mY})`;
+        }
+        if (statsEl) {
+            statsEl.textContent = `${totalSessions} buổi đã dạy • ${Number(totalHours.toFixed(2))} giờ`;
+        }
+        if (progEl) {
+            progEl.textContent = cl
+                ? `Lớp ${cl.name}: ${cl.completedSessions}/${cl.totalSessions} buổi`
+                : 'Tiến độ lớp: —';
+        }
+
+        // 2. Điền Bài học & BTVN của ngày đang chọn
+        const topicEl = document.getElementById('lesson-topic-input');
+        const hwEl = document.getElementById('lesson-homework-input');
+        const hrEl = document.getElementById('lesson-hours-input');
+        const prevBox = document.getElementById('lesson-prev-hint');
+        const prevText = document.getElementById('lesson-prev-text');
+        if (!topicEl || !hwEl || !hrEl) return;
+
+        const currentLog = lessonLogsData.find(l => l.classId === classId && l.lessonDate === date);
+        const prevLog = lessonLogsData.find(l => l.classId === classId && l.lessonDate < date);
+
+        if (currentLog) {
+            topicEl.value = currentLog.topic || '';
+            hwEl.value = currentLog.homework || '';
+            hrEl.value = currentLog.hours || 1.5;
+        } else {
+            topicEl.value = '';
+            hwEl.value = '';
+            hrEl.value = prevLog ? (prevLog.hours || 1.5) : 1.5;
+        }
+        window.syncHourChipHighlight();
+
+        if (prevBox && prevText) {
+            if (prevLog && (prevLog.topic || prevLog.homework)) {
+                prevText.innerHTML = `<i class="fa-solid fa-clock-rotate-left text-indigo-500 mr-1.5"></i><strong>Buổi trước (${escapeHTML(prevLog.lessonDate)}):</strong> ${escapeHTML(prevLog.topic || 'Chưa ghi bài học')}${prevLog.homework ? ' • <em>BTVN: ' + escapeHTML(prevLog.homework) + '</em>' : ''}`;
+                prevBox.classList.remove('hidden');
+            } else {
+                prevBox.classList.add('hidden');
+            }
+        }
+    }
+
+    // ==========================================
+    // 4. COPY BÁO CÁO BUỔI HỌC GỬI NHÓM ZALO (1 CHẠM)
+    // ==========================================
+    window.copyZaloLessonReport = function () {
+        const classId = document.getElementById('attendance-class-select')?.value;
+        const date = document.getElementById('attendance-date-select')?.value || getTodayISO();
+        const cl = appData.classes.find(c => c.id === classId);
+        if (!cl) {
+            showToast('Vui lòng chọn lớp học trước', 'info');
+            return;
+        }
+
+        const students = appData.students.filter(s => isStudentInClass(s, cl));
+        const key = `${classId}_${date}`;
+        const records = appData.attendance[key] || {};
+        const topic = (document.getElementById('lesson-topic-input')?.value || '').trim();
+        const homework = (document.getElementById('lesson-homework-input')?.value || '').trim();
+
+        const [y, m, d] = date.split('-');
+        const dateVN = `${d}/${m}/${y}`;
+        const branchShort = getBranch(cl.branchId).shortName || 'IC Dalat';
+
+        let presentCount = 0;
+        const lateList = [];
+        const excusedList = [];
+        const absentList = [];
+        const notesList = [];
+
+        students.forEach(s => {
+            const noteEl = document.getElementById(`att-note-${s.id}`);
+            const note = (noteEl ? noteEl.value : (records[s.id]?.note || '')).trim();
+            const status = records[s.id]?.status || 'present';
+
+            if (status === 'present') presentCount++;
+            else if (status === 'late') { presentCount++; lateList.push(s.name); }
+            else if (status === 'excused') excusedList.push(s.name);
+            else absentList.push(s.name);
+
+            if (note) notesList.push(`- ${s.name}: ${note}`);
+        });
+
+        const lines = [
+            `📌 BÁO CÁO BUỔI HỌC - ANH NGỮ IC DALAT (${branchShort})`,
+            `🏫 Lớp: ${cl.name} | 📅 Ngày: ${dateVN}`,
+            `👩‍🏫 Giáo viên: ${getClassTeacherName(cl)}`,
+            ``
+        ];
+
+        if (topic) lines.push(`📚 Bài học hôm nay: ${topic}`);
+        if (homework) lines.push(`📝 Bài tập về nhà: ${homework}`);
+        if (topic || homework) lines.push(``);
+
+        lines.push(`✅ Chuyên cần: ${presentCount}/${students.length} học viên có mặt`);
+        if (lateList.length) lines.push(`⏰ Đi muộn (${lateList.length}): ${lateList.join(', ')}`);
+        if (excusedList.length) lines.push(`📩 Vắng có phép (${excusedList.length}): ${excusedList.join(', ')}`);
+        if (absentList.length) lines.push(`⚠️ Vắng không phép (${absentList.length}): ${absentList.join(', ')}`);
+
+        if (notesList.length) {
+            lines.push(``);
+            lines.push(`🌟 Nhận xét học viên:`);
+            lines.push(...notesList);
+        }
+
+        lines.push(``);
+        lines.push(`Trân trọng cảm ơn Quý phụ huynh đã đồng hành cùng IC Dalat! 💙`);
+
+        const reportText = lines.join('\n');
+
+        if (navigator.clipboard && window.isSecureContext) {
+            navigator.clipboard.writeText(reportText)
+                .then(() => showToast('Đã copy báo cáo! Mở nhóm Zalo và bấm Dán (Paste) ngay nhé.'))
+                .catch(() => fallbackCopyText(reportText));
+        } else {
+            fallbackCopyText(reportText);
+        }
+    };
+
+    function fallbackCopyText(text) {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+        showToast('Đã copy báo cáo! Mở nhóm Zalo và bấm Dán (Paste) ngay nhé.');
+    }
+
+    // ==========================================
+    // 5. MÓC NỐI (HOOK) VÀO ĐIỂM DANH & ĐỒNG BỘ CLOUD
+    // ==========================================
+    if (typeof window.syncAllFromCloud === 'function') {
+        const origSync = window.syncAllFromCloud;
+        window.syncAllFromCloud = async function (silent = true) {
+            await origSync(silent);
+            await syncLessonLogsFromCloud();
+            if (currentTab === 'attendance') {
+                syncLessonLogFieldsForSelection();
+            }
+        };
+    }
+
+    if (typeof window.renderAttendanceList === 'function') {
+        const origRenderAtt = window.renderAttendanceList;
+        window.renderAttendanceList = function () {
+            origRenderAtt();
+            injectFastTrackUI();
+            attachQuickCommentChipsToRows();
+            syncLessonLogFieldsForSelection();
+        };
+    }
+
+    if (typeof window.saveAttendance === 'function') {
+        const origSaveAtt = window.saveAttendance;
+        window.saveAttendance = async function () {
+            const classId = document.getElementById('attendance-class-select')?.value;
+            const date = document.getElementById('attendance-date-select')?.value || getTodayISO();
+            const cl = appData.classes.find(c => c.id === classId);
+
+            // Kiểm tra xem buổi này đã từng được lưu trước đó chưa (để chỉ cộng +1 buổi đúng 1 lần)
+            const key = `${classId}_${date}`;
+            const hadAttendanceBefore = Boolean(appData.attendance[key] && Object.keys(appData.attendance[key]).length > 0);
+            const hadLessonLogBefore = lessonLogsData.some(l => l.classId === classId && l.lessonDate === date);
+            const isBrandNewSession = !hadAttendanceBefore && !hadLessonLogBefore;
+
+            const topic = (document.getElementById('lesson-topic-input')?.value || '').trim();
+            const homework = (document.getElementById('lesson-homework-input')?.value || '').trim();
+            const hours = Math.max(0.5, Number(document.getElementById('lesson-hours-input')?.value) || 1.5);
+
+            // 1. Chạy lưu điểm danh gốc
+            await origSaveAtt();
+
+            if (!cl || lessonLogsMissing) return;
+
+            // 2. Lưu Nhật ký bài giảng (Bài học, BTVN, Giờ dạy)
+            const teacherIdForLog = (currentRole === 'teacher' && currentProfile?.teacher_id)
+                ? currentProfile.teacher_id
+                : (cl.teacherId || null);
+
+            const { error: logErr } = await sb.from('ic_lesson_logs').upsert({
+                branch_id: cl.branchId,
+                class_id: classId,
+                teacher_id: teacherIdForLog,
+                lesson_date: date,
+                topic,
+                homework,
+                hours,
+                created_by: currentUser?.id || null,
+                updated_at: new Date().toISOString()
+            }, { onConflict: 'class_id,lesson_date' });
+
+            if (logErr) {
+                console.error('Save lesson log error:', logErr);
+            }
+
+            // 3. Nếu là buổi điểm danh mới hoàn toàn -> tự động cộng +1 buổi đã học cho lớp
+            if (isBrandNewSession) {
+                const { error: rpcErr } = await sb.rpc('ic_increment_class_session', { p_class_id: classId });
+                if (!rpcErr) {
+                    showToast(`Đã tự động cộng +1 buổi học cho lớp ${cl.name}`, 'info');
+                }
+            }
+
+            await syncLessonLogsFromCloud();
+            await syncAllFromCloud(true);
+        };
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', injectFastTrackUI);
+    } else {
+        injectFastTrackUI();
+    }
+})();
 </script>
 </body>
 </html>
