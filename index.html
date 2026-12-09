@@ -5212,6 +5212,178 @@
         bootAddonV2();
     }
 })();
+</script><!-- =========================================================================
+     IC DALAT ADD-ON V3:
+     1. Thêm thanh tìm kiếm học viên / mã HĐ / lớp tại mục Học phí & Phiếu thu
+     2. Thêm nhãn trạng thái "Ngưng hoạt động" ở mục Học viên & CRM
+     Hướng dẫn: Copy toàn bộ đoạn này dán ngay phía trên thẻ </body> ở cuối file index.html
+     ========================================================================= -->
+
+<script>
+(function initIcDalatFinanceSearchAndInactiveBadge() {
+    // Chuẩn hóa tiếng Việt không dấu để lễ tân gõ tìm nhanh không cần bỏ dấu
+    function normalizeSearchText(str) {
+        return String(str || '')
+            .toLowerCase()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/đ/g, 'd')
+            .trim();
+    }
+
+    // ==========================================
+    // 1. THANH TÌM KIẾM Ở TAB HỌC PHÍ & PHIẾU THU
+    // ==========================================
+    function injectFinanceSearchBox() {
+        const statusSel = document.getElementById('finance-filter-status');
+        if (!statusSel || document.getElementById('finance-search-wrap')) return;
+
+        const wrap = document.createElement('div');
+        wrap.id = 'finance-search-wrap';
+        wrap.className = 'relative flex items-center';
+        wrap.innerHTML = `
+            <i class="fa-solid fa-magnifying-glass text-slate-400 text-xs absolute left-3 pointer-events-none"></i>
+            <input type="text" id="finance-search" placeholder="Tìm tên học viên, lớp, mã HĐ..."
+                class="w-56 sm:w-64 pl-8 pr-7 py-1.5 text-xs font-medium border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-indigo-500">
+            <button type="button" id="finance-search-clear" title="Xóa tìm kiếm"
+                class="hidden absolute right-2 text-slate-400 hover:text-slate-600 text-xs p-0.5">
+                <i class="fa-solid fa-xmark"></i>
+            </button>
+        `;
+
+        // Chèn thanh tìm kiếm ngay sau bộ lọc trạng thái / hình thức
+        const methodSel = document.getElementById('finance-filter-method');
+        if (methodSel && methodSel.parentNode) {
+            methodSel.insertAdjacentElement('afterend', wrap);
+        } else if (statusSel.parentNode) {
+            statusSel.insertAdjacentElement('afterend', wrap);
+        }
+
+        const inp = document.getElementById('finance-search');
+        const clearBtn = document.getElementById('finance-search-clear');
+
+        inp.addEventListener('input', () => {
+            clearBtn.classList.toggle('hidden', !inp.value.trim());
+            applyFinanceSearchFilter();
+        });
+
+        clearBtn.addEventListener('click', () => {
+            inp.value = '';
+            clearBtn.classList.add('hidden');
+            applyFinanceSearchFilter();
+            inp.focus();
+        });
+    }
+
+    function applyFinanceSearchFilter() {
+        const inp = document.getElementById('finance-search');
+        const tbody = document.getElementById('finance-table-body');
+        if (!inp || !tbody) return;
+
+        // Xóa dòng thông báo rỗng do bộ lọc tìm kiếm tạo ra trước đó (nếu có)
+        const oldEmpty = document.getElementById('finance-search-empty-row');
+        if (oldEmpty) oldEmpty.remove();
+
+        const rawQuery = inp.value.trim().toLowerCase();
+        const normQuery = normalizeSearchText(rawQuery);
+        const rows = Array.from(tbody.querySelectorAll('tr'));
+
+        // Nếu bảng gốc đang rỗng (1 dòng colspan=7) thì bỏ qua
+        if (rows.length === 1 && rows[0].querySelector('td[colspan]')) return;
+
+        let visibleCount = 0;
+        rows.forEach(tr => {
+            if (!rawQuery) {
+                tr.classList.remove('hidden');
+                visibleCount++;
+                return;
+            }
+            const rowText = (tr.textContent || '').toLowerCase();
+            const normRowText = normalizeSearchText(rowText);
+            const matched = rowText.includes(rawQuery) || normRowText.includes(normQuery);
+            tr.classList.toggle('hidden', !matched);
+            if (matched) visibleCount++;
+        });
+
+        if (rawQuery && visibleCount === 0) {
+            const emptyTr = document.createElement('tr');
+            emptyTr.id = 'finance-search-empty-row';
+            emptyTr.innerHTML = `<td colspan="7" class="py-10 text-center text-slate-400">Không tìm thấy hóa đơn nào khớp với từ khóa "<strong>${escapeHTML(inp.value.trim())}</strong>".</td>`;
+            tbody.appendChild(emptyTr);
+        }
+    }
+
+    // ==========================================
+    // 2. THÊM NHÃN "NGƯNG HOẠT ĐỘNG" Ở MỤC HỌC VIÊN
+    // ==========================================
+    function injectInactiveStatusOption() {
+        // 2.1. Bổ sung vào datalist gợi ý trạng thái học tập
+        const datalist = document.getElementById('datalist-student-status');
+        if (datalist && !datalist.querySelector('option[value="Ngưng hoạt động"]')) {
+            const opt = document.createElement('option');
+            opt.value = 'Ngưng hoạt động';
+            datalist.appendChild(opt);
+        }
+
+        // 2.2. Bổ sung nút chip chọn nhanh "Ngưng hoạt động" trong modal Thêm/Cập nhật học viên
+        const statusInput = document.getElementById('st-status');
+        if (statusInput && !document.getElementById('chip-status-inactive')) {
+            const chipWrap = statusInput.parentElement?.querySelector('.flex.flex-wrap');
+            if (chipWrap) {
+                const btn = document.createElement('button');
+                btn.id = 'chip-status-inactive';
+                btn.type = 'button';
+                btn.setAttribute('onclick', "pickInputValue('st-status', 'Ngưng hoạt động')");
+                btn.className = 'px-2 py-0.5 text-[10px] font-medium rounded-md bg-rose-50 text-rose-700 hover:bg-rose-100';
+                btn.textContent = 'Ngưng hoạt động';
+                chipWrap.appendChild(btn);
+            }
+        }
+    }
+
+    // Tô màu đỏ nhạt nổi bật cho nhãn "Ngưng hoạt động" trong bảng danh sách Học viên
+    function highlightInactiveStudentBadges() {
+        const tbody = document.getElementById('students-table-body');
+        if (!tbody) return;
+        tbody.querySelectorAll('span').forEach(span => {
+            if (span.textContent.trim() === 'Ngưng hoạt động') {
+                span.className = 'px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-700';
+            }
+        });
+    }
+
+    // ==========================================
+    // 3. MÓC NỐI (HOOK) VÀO CÁC HÀM RENDER GỐC
+    // ==========================================
+    if (typeof window.renderFinance === 'function') {
+        const origRenderFinance = window.renderFinance;
+        window.renderFinance = function () {
+            origRenderFinance();
+            applyFinanceSearchFilter();
+        };
+    }
+
+    if (typeof window.renderStudents === 'function') {
+        const origRenderStudents = window.renderStudents;
+        window.renderStudents = function () {
+            origRenderStudents();
+            highlightInactiveStudentBadges();
+        };
+    }
+
+    function bootAddonV3() {
+        injectFinanceSearchBox();
+        injectInactiveStatusOption();
+        applyFinanceSearchFilter();
+        highlightInactiveStudentBadges();
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', bootAddonV3);
+    } else {
+        bootAddonV3();
+    }
+})();
 </script>
 </body>
 </html>
