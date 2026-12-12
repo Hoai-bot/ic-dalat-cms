@@ -6219,6 +6219,356 @@
         };
     }
 })();
+</script><!-- =========================================================================
+     IC DALAT ADD-ON V6: ĐIỀU CHỈNH TIẾT DẠY (45 PHÚT) & TÍNH LƯƠNG LINH HOẠT
+     1. Chọn nhanh thời lượng theo Tiết (45p): 1 tiết (45p), 2 tiết (90p), 3 tiết (135p)
+        hoặc chuyển linh hoạt sang Giờ (60p) ngay trong trang Điểm danh
+     2. Thanh thống kê tự động quy đổi & hiển thị rõ: Số buổi • Số tiết (45p) • Số giờ
+     3. Bảng lương Giáo viên (Giám đốc): Đổi sang "Tiết / Giờ", thêm chip chọn nhanh
+        đơn giá (60k/tiết, 75k/tiết...) và nút 1 chạm lấy số tiết thực dạy từ Điểm danh
+     Hướng dẫn: Copy toàn bộ đoạn này dán ngay phía trên thẻ </body> ở cuối file index.html
+     ========================================================================= -->
+
+<script>
+(function initIcDalatLessonUnit45Min() {
+    const HOURS_PER_PERIOD = 0.75; // 1 tiết = 45 phút = 0.75 giờ
+    let v6UnitMode = 'period';     // 'period' (Tiết 45p) | 'hour' (Giờ 60p)
+    let v6LessonLogs = [];
+
+    function round2(n) {
+        return Math.round((Number(n) || 0) * 100) / 100;
+    }
+
+    function hoursToPeriods(h) {
+        return round2((Number(h) || 0) / HOURS_PER_PERIOD);
+    }
+
+    function periodsToHours(p) {
+        return round2((Number(p) || 0) * HOURS_PER_PERIOD);
+    }
+
+    // ==========================================
+    // 1. ĐỒNG BỘ DỮ LIỆU BUỔI DẠY PHỤC VỤ THỐNG KÊ TIẾT/GIỜ
+    // ==========================================
+    async function syncV6LessonLogs() {
+        if (!currentUser) return;
+        try {
+            const { data, error } = await sb
+                .from('ic_lesson_logs')
+                .select('class_id, branch_id, teacher_id, lesson_date, hours')
+                .order('lesson_date', { ascending: false })
+                .limit(500);
+            if (!error && data) {
+                v6LessonLogs = data.map(r => ({
+                    classId: r.class_id,
+                    branchId: r.branch_id,
+                    teacherId: r.teacher_id,
+                    lessonDate: r.lesson_date,
+                    hours: Number(r.hours) || 1.5
+                }));
+            }
+        } catch (err) {
+            console.error('V6 sync lesson logs error:', err);
+        }
+    }
+
+    // ==========================================
+    // 2. NÂNG CẤP BỘ CHỌN TIẾT (45P) / GIỜ (60P) Ở TAB ĐIỂM DANH
+    // ==========================================
+    function upgradeAttendanceDurationPicker() {
+        const card = document.getElementById('lesson-log-card');
+        const origInput = document.getElementById('lesson-hours-input');
+        if (!card || !origInput) return;
+
+        // Mở khóa bước nhập nhỏ để lưu chính xác 0.75h, 1.5h, 2.25h...
+        origInput.setAttribute('step', 'any');
+        origInput.setAttribute('min', '0.25');
+
+        const oldPickerRow = origInput.parentElement;
+        if (!oldPickerRow || document.getElementById('v6-duration-picker')) return;
+
+        // Giữ nguyên #lesson-hours-input (ẩn đi) để hàm lưu của Add-on V5 đọc đúng số giờ thực
+        origInput.classList.add('hidden');
+        oldPickerRow.querySelectorAll('.lesson-hr-chip, span').forEach(el => el.classList.add('hidden'));
+
+        const picker = document.createElement('div');
+        picker.id = 'v6-duration-picker';
+        picker.className = 'flex flex-wrap items-center gap-1.5 text-xs';
+        picker.innerHTML = `
+            <div class="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200">
+                <button type="button" id="v6-mode-period" onclick="setV6DurationMode('period')" class="px-2 py-0.5 rounded-md font-bold bg-white text-indigo-700 shadow-xs transition-all">Tiết (45p)</button>
+                <button type="button" id="v6-mode-hour" onclick="setV6DurationMode('hour')" class="px-2 py-0.5 rounded-md font-medium text-slate-500 hover:text-slate-800 transition-all">Giờ (60p)</button>
+            </div>
+            <div id="v6-quick-chips" class="inline-flex items-center gap-1"></div>
+            <input type="number" id="v6-duration-display" step="0.5" min="0.5" max="12" value="2"
+                oninput="onV6DurationManualInput()"
+                class="w-16 px-2 py-1 text-center text-xs font-bold border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-500 bg-white">
+            <span id="v6-duration-equiv" class="text-[11px] font-medium text-slate-500 whitespace-nowrap">(= 90 phút)</span>
+        `;
+        oldPickerRow.appendChild(picker);
+
+        renderV6DurationChips();
+        syncV6DisplayFromHiddenHours();
+    }
+
+    function renderV6DurationChips() {
+        const wrap = document.getElementById('v6-quick-chips');
+        const btnP = document.getElementById('v6-mode-period');
+        const btnH = document.getElementById('v6-mode-hour');
+        if (!wrap) return;
+
+        if (btnP && btnH) {
+            btnP.className = v6UnitMode === 'period'
+                ? 'px-2 py-0.5 rounded-md font-bold bg-white text-indigo-700 shadow-xs transition-all'
+                : 'px-2 py-0.5 rounded-md font-medium text-slate-500 hover:text-slate-800 transition-all';
+            btnH.className = v6UnitMode === 'hour'
+                ? 'px-2 py-0.5 rounded-md font-bold bg-white text-indigo-700 shadow-xs transition-all'
+                : 'px-2 py-0.5 rounded-md font-medium text-slate-500 hover:text-slate-800 transition-all';
+        }
+
+        const chips = v6UnitMode === 'period'
+            ? [
+                { val: 1, label: '1 tiết' },
+                { val: 2, label: '2 tiết' },
+                { val: 3, label: '3 tiết' }
+              ]
+            : [
+                { val: 1, label: '1h' },
+                { val: 1.5, label: '1.5h' },
+                { val: 2, label: '2h' }
+              ];
+
+        wrap.innerHTML = chips.map(c =>
+            `<button type="button" onclick="pickV6DurationValue(${c.val})" data-v6-val="${c.val}" class="v6-dur-chip px-2 py-1 rounded-lg border border-slate-200 text-slate-600 font-semibold hover:bg-indigo-50 transition-all">${c.label}</button>`
+        ).join('');
+
+        highlightV6Chips();
+    }
+
+    function highlightV6Chips() {
+        const disp = document.getElementById('v6-duration-display');
+        const curVal = Number(disp?.value || 0);
+        document.querySelectorAll('.v6-dur-chip').forEach(btn => {
+            const v = Number(btn.dataset.v6Val);
+            const active = Math.abs(v - curVal) < 0.01;
+            btn.className = active
+                ? 'v6-dur-chip px-2 py-1 rounded-lg border border-indigo-600 bg-indigo-600 text-white font-semibold transition-all'
+                : 'v6-dur-chip px-2 py-1 rounded-lg border border-slate-200 text-slate-600 font-semibold hover:bg-indigo-50 transition-all';
+        });
+    }
+
+    function updateV6EquivLabel(hoursVal) {
+        const el = document.getElementById('v6-duration-equiv');
+        if (!el) return;
+        const mins = Math.round((Number(hoursVal) || 0) * 60);
+        if (v6UnitMode === 'period') {
+            el.textContent = `(= ${mins}p / ${round2(hoursVal)}h)`;
+        } else {
+            el.textContent = `(= ${hoursToPeriods(hoursVal)} tiết • ${mins}p)`;
+        }
+    }
+
+    function syncV6DisplayFromHiddenHours() {
+        const origInput = document.getElementById('lesson-hours-input');
+        const disp = document.getElementById('v6-duration-display');
+        if (!origInput || !disp) return;
+        const hrs = Number(origInput.value) || 1.5;
+        disp.value = v6UnitMode === 'period' ? hoursToPeriods(hrs) : round2(hrs);
+        updateV6EquivLabel(hrs);
+        highlightV6Chips();
+    }
+
+    window.setV6DurationMode = function (mode) {
+        v6UnitMode = mode;
+        renderV6DurationChips();
+        syncV6DisplayFromHiddenHours();
+    };
+
+    window.pickV6DurationValue = function (val) {
+        const disp = document.getElementById('v6-duration-display');
+        const origInput = document.getElementById('lesson-hours-input');
+        if (!disp || !origInput) return;
+        disp.value = val;
+        const hrs = v6UnitMode === 'period' ? periodsToHours(val) : round2(val);
+        origInput.value = hrs;
+        updateV6EquivLabel(hrs);
+        highlightV6Chips();
+    };
+
+    window.onV6DurationManualInput = function () {
+        const disp = document.getElementById('v6-duration-display');
+        const origInput = document.getElementById('lesson-hours-input');
+        if (!disp || !origInput) return;
+        const val = Math.max(0.25, Number(disp.value) || 0);
+        const hrs = v6UnitMode === 'period' ? periodsToHours(val) : round2(val);
+        origInput.value = hrs;
+        updateV6EquivLabel(hrs);
+        highlightV6Chips();
+    };
+
+    // Cập nhật thanh thống kê đầu tab Điểm danh: hiện đủ Buổi + Tiết (45p) + Giờ
+    function updateV6AttendanceSummaryBanner() {
+        const statsEl = document.getElementById('gv-sum-stats');
+        if (!statsEl) return;
+        const date = document.getElementById('attendance-date-select')?.value || getTodayISO();
+        const monthPrefix = (date || getTodayISO()).slice(0, 7);
+
+        const logs = v6LessonLogs.filter(l => {
+            if (!String(l.lessonDate || '').startsWith(monthPrefix)) return false;
+            if (currentRole === 'teacher' && currentProfile?.teacher_id) {
+                return l.teacherId === currentProfile.teacher_id || appData.classes.some(c => c.id === l.classId);
+            }
+            return activeBranchId === 'ALL' || l.branchId === activeBranchId;
+        });
+
+        const totalSessions = logs.length;
+        const totalHours = round2(logs.reduce((s, l) => s + l.hours, 0));
+        const totalPeriods = hoursToPeriods(totalHours);
+        statsEl.textContent = `${totalSessions} buổi đã dạy • ${totalPeriods} tiết (45p) • ${totalHours} giờ`;
+    }
+
+    // ==========================================
+    // 3. NÂNG CẤP TAB GIÁO VIÊN & BẢNG LƯƠNG THEO TIẾT (45P) / GIỜ
+    // ==========================================
+    function upgradeTeacherTableAndModalLabels() {
+        // Đổi tiêu đề cột bảng Giáo viên
+        const headers = document.querySelectorAll('#tab-teachers thead th');
+        headers.forEach(th => {
+            const txt = th.textContent.trim();
+            if (txt === 'Giờ dạy/tháng') th.textContent = 'Số tiết / giờ (tháng)';
+            else if (txt === 'Đơn giá/giờ') th.textContent = 'Đơn giá / tiết (giờ)';
+        });
+
+        // Đổi nhãn & thêm chip chọn nhanh đơn giá trong Modal Thêm/Sửa Giáo viên
+        const tcHours = document.getElementById('tc-hours');
+        const tcRate = document.getElementById('tc-rate');
+        if (tcHours) {
+            tcHours.setAttribute('step', 'any');
+            const lbl = tcHours.previousElementSibling;
+            if (lbl) lbl.textContent = 'Số tiết (45p) / giờ tháng *';
+        }
+        if (tcRate) {
+            tcRate.setAttribute('step', 'any');
+            const lbl = tcRate.previousElementSibling;
+            if (lbl) lbl.textContent = 'Đơn giá / tiết (hoặc giờ) *';
+
+            if (!document.getElementById('v6-teacher-rate-chips')) {
+                const salaryWrap = document.getElementById('tc-salary-wrapper');
+                if (salaryWrap) {
+                    const chipBox = document.createElement('div');
+                    chipBox.id = 'v6-teacher-rate-chips';
+                    chipBox.className = 'col-span-2 flex flex-wrap items-center gap-1.5 -mt-1';
+                    chipBox.innerHTML = `
+                        <span class="text-[11px] text-slate-400 mr-0.5">Chọn nhanh đơn giá:</span>
+                        <button type="button" onclick="pickInputValue('tc-rate', 60000)" class="px-2 py-0.5 text-[11px] font-semibold rounded-md bg-emerald-50 text-emerald-700 hover:bg-emerald-100">60k / tiết</button>
+                        <button type="button" onclick="pickInputValue('tc-rate', 75000)" class="px-2 py-0.5 text-[11px] font-semibold rounded-md bg-indigo-50 text-indigo-700 hover:bg-indigo-100">75k / tiết</button>
+                        <button type="button" onclick="pickInputValue('tc-rate', 100000)" class="px-2 py-0.5 text-[11px] font-semibold rounded-md bg-sky-50 text-sky-700 hover:bg-sky-100">100k / tiết</button>
+                        <button type="button" onclick="pickInputValue('tc-rate', 200000)" class="px-2 py-0.5 text-[11px] font-semibold rounded-md bg-amber-50 text-amber-700 hover:bg-amber-100">200k / giờ</button>
+                    `;
+                    salaryWrap.appendChild(chipBox);
+                }
+            }
+        }
+    }
+
+    // Hiển thị số tiết thực dạy từ Điểm danh ngay bên dưới ô nhập lương của từng Giáo viên (Chế độ Giám đốc)
+    function enhanceTeacherRowsWithPeriodHints() {
+        if (currentRole !== 'director') return;
+        const mKey = getPayrollMonthKey();
+        const tbody = document.getElementById('teachers-table-body');
+        if (!tbody) return;
+
+        tbody.querySelectorAll('input[onchange^="updateTeacherHours"]').forEach(inp => {
+            inp.setAttribute('step', 'any');
+            const match = (inp.getAttribute('onchange') || '').match(/updateTeacherHours\('([^']+)'/);
+            if (!match) return;
+            const teacherId = match[1];
+
+            // Tính tổng giờ & tổng tiết (45p) giáo viên đó đã điểm danh trong tháng
+            const tClasses = new Set(appData.classes.filter(c => c.teacherId === teacherId).map(c => c.id));
+            const logs = v6LessonLogs.filter(l =>
+                String(l.lessonDate || '').startsWith(mKey) &&
+                (l.teacherId === teacherId || (!l.teacherId && tClasses.has(l.classId)))
+            );
+            const realHours = round2(logs.reduce((s, l) => s + l.hours, 0));
+            const realPeriods = hoursToPeriods(realHours);
+
+            const td = inp.closest('td');
+            if (!td) return;
+            const oldHint = td.querySelector('.v6-real-period-hint');
+            if (oldHint) oldHint.remove();
+
+            if (logs.length > 0) {
+                const hint = document.createElement('div');
+                hint.className = 'v6-real-period-hint mt-1.5 text-[10px] text-slate-500 space-y-1';
+                hint.innerHTML = `
+                    <p>Thực dạy: <strong class="text-indigo-700">${realPeriods} tiết</strong> (${realHours}h)</p>
+                    <div class="flex justify-end gap-1">
+                        <button type="button" onclick="updateTeacherHours('${teacherId}', ${realPeriods})" title="Áp dụng số tiết (45p) vào lương" class="px-1.5 py-0.5 rounded bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-semibold">Lấy ${realPeriods} tiết</button>
+                        <button type="button" onclick="updateTeacherHours('${teacherId}', ${realHours})" title="Áp dụng số giờ (60p) vào lương" class="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold">Lấy ${realHours}h</button>
+                    </div>
+                `;
+                td.appendChild(hint);
+            }
+        });
+    }
+
+    // ==========================================
+    // 4. MÓC NỐI (HOOK) VÀO HỆ THỐNG HIỆN TẠI
+    // ==========================================
+    if (typeof window.syncAllFromCloud === 'function') {
+        const origSync = window.syncAllFromCloud;
+        window.syncAllFromCloud = async function (silent = true) {
+            await origSync(silent);
+            await syncV6LessonLogs();
+            if (currentTab === 'attendance') {
+                upgradeAttendanceDurationPicker();
+                syncV6DisplayFromHiddenHours();
+                updateV6AttendanceSummaryBanner();
+            } else if (currentTab === 'teachers') {
+                enhanceTeacherRowsWithPeriodHints();
+            }
+        };
+    }
+
+    if (typeof window.renderAttendanceList === 'function') {
+        const origRenderAtt = window.renderAttendanceList;
+        window.renderAttendanceList = function () {
+            origRenderAtt();
+            upgradeAttendanceDurationPicker();
+            syncV6DisplayFromHiddenHours();
+            updateV6AttendanceSummaryBanner();
+        };
+    }
+
+    if (typeof window.renderTeachers === 'function') {
+        const origRenderTeachers = window.renderTeachers;
+        window.renderTeachers = function () {
+            origRenderTeachers();
+            upgradeTeacherTableAndModalLabels();
+            enhanceTeacherRowsWithPeriodHints();
+        };
+    }
+
+    if (typeof window.openTeacherModal === 'function') {
+        const origOpenTc = window.openTeacherModal;
+        window.openTeacherModal = function (id = null) {
+            origOpenTc(id);
+            upgradeTeacherTableAndModalLabels();
+        };
+    }
+
+    function bootV6() {
+        upgradeTeacherTableAndModalLabels();
+        upgradeAttendanceDurationPicker();
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', bootV6);
+    } else {
+        bootV6();
+    }
+})();
 </script>
 </body>
 </html>
